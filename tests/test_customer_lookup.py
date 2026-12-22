@@ -43,3 +43,12 @@ def test_changed_template_is_reloaded_without_process_restart(app,tmp_path):
     import os
     os.utime(file,(file.stat().st_atime,file.stat().st_mtime+2))
     assert app.jinja_env.get_template('reload.html').render()=='updated form'
+
+
+def test_phone_choices_keep_customer_and_prioritize_matching_number():
+    from khcd.customer_lookup import suggestion_rows
+    row=dict(id='CU1',phone='0944351461',phone2='0944351464',phone3='0944.351.461')
+    choices=suggestion_rows([row],'351464')
+    assert [c['selected_phone'] for c in choices]==['0944351464','0944351461']
+    assert all(c['id']=='CU1' for c in choices)
+    assert 'selected_phone' not in row

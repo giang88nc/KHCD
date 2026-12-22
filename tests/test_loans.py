@@ -1,5 +1,6 @@
 import io
 import json
+from datetime import datetime,timedelta
 from PIL import Image
 from khcd import db, loan_conversion as C
 from khcd.loan_images import legacy_path
@@ -108,3 +109,32 @@ def test_listing_date_filter_and_view_popup(app,client,receipt):
     html=popup.get_data(as_text=True)
     assert 'CONVERT_TEST' in html and 'Lịch sử giao dịch' in html and 'lm-logs' in html and '<html' not in html
     assert client.get(f'{BASE}/999999/xem').status_code==404
+
+def test_liquidation_popup_uses_sent_notice_and_scan_does_not_fake_close(app,client,receipt):
+    lid=migrated(client,receipt)
+    with app.app_context():
+        from khcd import sms
+        from khcd.domain import today,now
+        sms.ensure_schema()
+        loan=db.one('SELECT * FROM cd_loans WHERE id=%s',(lid,))
+        sent=datetime.combine(today()-timedelta(days=8),datetime.min.time())
+        cycle=db.one('SELECT cycle_id FROM ('+sms._loan_logs_summary_sql()+') g WHERE loan_id=%s',(lid,))['cycle_id']
+        db.execute('''INSERT INTO cd_sms_log
+          (loan_id,sku,cycle_log_id,level,d_days,vars_json,tracking_id,dedupe_key,scheduled_at,status,sent_at,created_at,updated_at)
+          VALUES (%s,%s,%s,'nhac4',60,'{}','track-liquidation','dedupe-liquidation',%s,'sent',%s,%s,%s)''',
+          (lid,loan['sku'],cycle,sent,sent,now(),now()))
+    response=client.get(BASE+'/thanh-ly?d1='+str(today())+'&d2='+str(today()))
+    assert response.status_code==200,response.text
+    result=response.json
+    # A manual reminder must not make a receipt due today eligible.
+    assert not result['waiting']
+    with app.app_context():
+        due=today()-timedelta(days=68)
+        db.execute('UPDATE cd_loans SET due_at=%s WHERE id=%s',(due,lid))
+        db.execute('UPDATE cd_loan_logs SET due_at=%s WHERE loan_id=%s',(due,lid))
+    result=client.get(BASE+'/thanh-ly').json
+    assert [row['sku'] for row in result['waiting']]==['CONVERT_TEST']
+    assert result['rows']==[] and result['summary']['total']=='0'
+    scanned=client.get(BASE+'/thanh-ly?q=CONVERT_TEST').json['scanned']
+    assert scanned['loan_state']=='ACTIVE' and not scanned['queued']
+    with app.app_context():assert db.one('SELECT loan_state FROM cd_loans WHERE id=%s',(lid,))['loan_state']=='ACTIVE'

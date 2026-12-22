@@ -3,13 +3,13 @@
 GĐ chốt 18/09/2026:
   · Kênh ZBS/CARE360 (KHBL gửi theo ``scheduled_at``; Cầm đồ CHỈ tạo/sửa/hủy dòng của mình). Mẫu ZNS đã duyệt
     **635511 "Thông báo cầm đồ"**: pawn_code · customer_name · anh_chi · promise_date · days · notes.
-  · LỊCH NHẮC theo d = hôm nay − ngày GIAO DỊCH GẦN NHẤT (không tính mở khóa báo mất):
+  · LỊCH NHẮC theo d = max(0, hôm nay − ngày hẹn hiện hành của phiếu):
         lần 1 = 15 · lần 2 = 30 · lần 3 = 45 (notes báo "thanh lý trong 15 ngày tới") ·
         lần 4 (CUỐI) = 60 (notes "THANH LÝ trong 7 ngày tới") · d ≥ 67 = hết hạn nhắc → nhóm CHỜ THANH LÝ.
     KHÔNG có tin "thanh lý" riêng gửi khách. Từ lần 3 tới hạn chót khách có ~3 tuần để đến tiệm.
-  · CHU KỲ NHẮC: mỗi giao dịch mới (gia hạn, trả bớt, cầm thêm…) mở chu kỳ mới, nhắc lại từ lần 1. Mốc chu kỳ =
-    id dòng cd_loan_logs gần nhất ⇒ khóa chống trùng = phiếu + mốc + mức.
-  · ĐÃ NHẮC MỨC NÀO THÌ ẨN tới khi d chạm mức kế (mức tới hạn > mức đã xử lý). Nhảy cóc chỉ đề xuất MỘT tin ở
+  · CHU KỲ NHẮC: mốc là log gần nhất đã làm đổi ngày hẹn (legacy dùng log cuối khi chuyển đổi); giao dịch không đổi
+    ngày hẹn không reset chu kỳ. Mở khóa báo mất không phải giao dịch. Khóa chống trùng = phiếu + mốc hẹn + mức.
+  · Mức thường mở gửi lại sau 7 ngày từ lần gửi thành công gần nhất trong chu kỳ. Mức thanh lý nhac4 thành công khóa gửi; lỗi yêu cầu gọi điện. Nhảy cóc chỉ đề xuất MỘT tin ở
     mức hiện tại. Tin hủy / lỗi không tính là đã xử lý.
   · Tắt nhắc từng biên nhận: TẮT HẲN hoặc HOÃN ĐẾN NGÀY (kèm lý do). Có giao dịch mới / phiếu đóng ⇒ TỰ HỦY tin chờ.
   · Một SĐT nhiều phiếu cùng ngày: cứ xếp hàng bình thường, không giới hạn thêm.
@@ -24,13 +24,45 @@ HỢP ĐỒNG DÒNG zalo_messages (chép công thức KHBL ``apps/oa/xep_hang.py
     recipient_ciphertext 'khcd_no_cipher' · dedupe_key sha256("1|khcd_pawn|{loan}|{mốc}|{mức}") · send_rule_id NULL.
 ⚠ MỌI câu SQL đụng zalo_messages đều có ``source_type='khcd_pawn'``. Không có gọi mạng nào ở đây."""
 import hashlib, json, re, uuid
+import threading
 from datetime import datetime, timedelta
 from decimal import Decimal
-from flask import Blueprint, current_app, flash, g, redirect, render_template, request, session, url_for
+from flask import Blueprint, current_app, flash, g, redirect, render_template, request, session, url_for, send_file
 from . import db, live_loans as live
 from .domain import BusinessError, now, today, parse_date
+from .xlsx import workbook
 
 bp = Blueprint('sms', __name__, url_prefix='/camdo/gui-sms')
+
+_maintenance_lock=threading.Lock()
+_maintenance_status={'thieu_ben_so':0,'khong_co_log':0,'vua_mat':0,'logic_cu_da_huy':0}
+_DAYS_BASIS_VERSION='due-date-v1'
+
+def _loan_logs_summary_sql(*, filter_ids=False):
+    """Latest event for display + stable reminder cycle tied to the current due date."""
+    scope = ' AND x.loan_id IN %s' if filter_ids else ''
+    return """SELECT x.loan_id,MAX(x.happened_at) last_at,MAX(x.id) last_id,
+      COALESCE(MAX(CASE WHEN JSON_EXTRACT(x.terms_json,'$.before.due_at') IS NOT NULL
+        AND DATE(JSON_UNQUOTE(JSON_EXTRACT(x.terms_json,'$.before.due_at')))<>DATE(x.due_at) THEN x.id END),
+        MAX(CASE WHEN x.legacy_log_id IS NOT NULL THEN x.id END),MIN(x.id),0) cycle_id
+      FROM cd_loan_logs x WHERE x.operation_id<>8""" + scope + ' GROUP BY x.loan_id'
+
+def _schedule_maintenance(app):
+    """Run inbox reconciliation after rendering begins; never serialize page load on it."""
+    if app.testing or app.config.get('DB_READ_ONLY') or not _maintenance_lock.acquire(blocking=False):return
+    def run():
+        try:
+            with app.app_context():
+                result=dong_bo()
+                if isinstance(result,dict):
+                    _maintenance_status.update({k:int(result.get(k,0) or 0) for k in _maintenance_status})
+                cleaned=ra_tin_cho()
+                _maintenance_status['logic_cu_da_huy']=int(cleaned.get('logic_cu_da_huy',0))
+        except Exception:
+            app.logger.exception('gui-sms background reconciliation failed')
+        finally:
+            _maintenance_lock.release()
+    threading.Thread(target=run,name='khcd-sms-reconcile',daemon=True).start()
 
 NGUON = 'khcd_pawn'
 KHONG_MA_HOA = 'khcd_no_cipher'
@@ -96,8 +128,13 @@ def ensure_schema():
 
 def quy_tac():
     """Quy tắc ĐANG CHẠY đọc từ cd_sms_rules + cd_sms_settings (nhớ trong phạm vi 1 request)."""
+    if 'sms_quy_tac' not in g: ensure_schema()
+    return _doc_quy_tac()
+
+
+def _doc_quy_tac():
+    """Read rules without schema writes. Safe in a ledger transaction."""
     if 'sms_quy_tac' in g: return g.sms_quy_tac
-    ensure_schema()
     rows = db.all('SELECT * FROM cd_sms_rules ORDER BY level_no')
     cd = dict(CAI_DAT_MAC_DINH); cd.update({r['k']: r['v'] for r in db.all('SELECT k,v FROM cd_sms_settings')})
     muc = [dict(key='nhac%d' % r['level_no'], no=int(r['level_no']), days=int(r['days']), label=r['label'], notes=r['notes'], active=bool(r['active']),
@@ -112,8 +149,8 @@ def muc_cuoi():
     return ds[0]['key'] if ds else ''
 
 def dung_notes(mau_cau, r, level):
-    """Thay biến con trong câu notes: {lan} {days} {ngay_thanh_ly} {so_ngay_con_lai}. Biến lạ giữ nguyên văn."""
-    qt = quy_tac(); han = parse_date(r['last_at']) + timedelta(days=qt['han_chot'])
+    """Notes dùng ngày quá hẹn từ due_at: {lan} {days} {ngay_thanh_ly} {so_ngay_con_lai}."""
+    qt = quy_tac(); han = parse_date(r['due_at']) + timedelta(days=qt['han_chot'])
     gia = dict(lan=THU_TU.get(level, 0), days=int(r['d']), ngay_thanh_ly=han.strftime('%d/%m/%Y'), so_ngay_con_lai=max(0, qt['han_chot'] - int(r['d'])))
     return re.sub(r'\{(\w+)\}', lambda m: str(gia[m.group(1)]) if m.group(1) in gia else m.group(0), str(mau_cau or ''))[:200]
 
@@ -237,23 +274,72 @@ def dedupe(loan_id, cycle, level):
     return hashlib.sha256(('%s|%s|%s|%s|%s' % (OA_ID, NGUON, loan_id, cycle, level)).encode()).hexdigest()
 
 # ── ĐỒNG BỘ + TỰ HỦY + ĐỐI SOÁT ────────────────────────────────────────────────────────────────
+SENT = ('sent','delivered','seen')
+
+
+def sender_row(log, lock=False):
+    """Match both identities. A recycled sender ID must never authorize a change."""
+    return db.one('SELECT id,status,sent_at,scheduled_at,cancel_reason FROM '+so_bang()+
+        ' WHERE id=%s AND source_type=%s AND tracking_id=%s AND dedupe_key=%s AND source_ref=%s AND trn_id=%s'+
+        (' FOR UPDATE' if lock else ''),
+        (log['zalo_message_id'],NGUON,log['tracking_id'],log['dedupe_key'],str(log['loan_id']),log['sku']))
+
+
+def _copy_sender(log, sender, stamp):
+    db.execute("""UPDATE cd_sms_log SET status=%s,sent_at=%s,scheduled_at=COALESCE(%s,scheduled_at),
+               cancel_reason=%s,synced_at=%s WHERE id=%s AND status=%s AND tracking_id=%s""",
+               (sender['status'],sender['sent_at'],sender['scheduled_at'],sender['cancel_reason'],stamp,
+                log['id'],log['status'],log['tracking_id']))
+
+
+def _cancel_pending(mid, reason, username):
+    with db.transaction():
+        row=db.one("SELECT * FROM cd_sms_log WHERE id=%s FOR UPDATE",(mid,))
+        if not row or row['status'] not in ('queued','retry'):
+            return False
+        sender=sender_row(row,lock=True)
+        if not sender:
+            db.execute("UPDATE cd_sms_log SET status='missing',synced_at=%s WHERE id=%s",(now(),mid))
+            return False
+        stamp=now()
+        if sender['status'] not in ('queued','retry'):
+            _copy_sender(row,sender,stamp)
+            return False
+        changed=db_rowcount('UPDATE '+so_bang()+""" SET status='cancelled',cancelled_at=%s,cancel_reason=%s,updated_at=%s
+                            WHERE id=%s AND source_type=%s AND status IN ('queued','retry')""",
+                            (stamp,reason,stamp,sender['id'],NGUON))
+        if changed!=1:
+            raise BusinessError('Tin đã đổi trạng thái. Tải lại để kiểm tra sổ gửi.')
+        db.execute("""UPDATE cd_sms_log SET status='cancelled',cancel_reason=%s,updated_username=%s,
+                   updated_at=%s,synced_at=%s WHERE id=%s""",(reason,username,stamp,stamp,mid))
+        return True
+
+
+SENDER_JOIN=""" z ON z.id=g.zalo_message_id AND z.source_type=%s AND z.tracking_id=g.tracking_id
+              AND z.dedupe_key=g.dedupe_key AND z.source_ref=CAST(g.loan_id AS CHAR) AND z.trn_id=g.sku """
+
+
+def reconcile_statuses(cancelled_only=False):
+    """Only pull status into KHCD for fully matched messages. Never schedule or send."""
+    join=SENDER_JOIN
+    bay_gio=now()
+    restrict=" AND g.status='cancelled' AND z.status IN ('sent','delivered','seen','failed_permanent')" if cancelled_only else ''
+    return db_rowcount("UPDATE cd_sms_log g JOIN "+so_bang()+join+"""
+        SET g.status=z.status,g.sent_at=z.sent_at,g.scheduled_at=COALESCE(z.scheduled_at,g.scheduled_at),
+            g.cancel_reason=z.cancel_reason,g.synced_at=%s
+        WHERE (g.status<>z.status OR (z.sent_at IS NOT NULL AND NOT g.sent_at<=>z.sent_at))
+          AND (g.status NOT IN ('cancelled','seen','failed_permanent')
+               OR z.status IN ('sent','delivered','seen','failed_permanent','sending'))
+          AND NOT (g.status IN ('sent','delivered','seen') AND z.status NOT IN ('sent','delivered','seen'))"""+restrict, (NGUON,bay_gio))
+
+
 def dong_bo():
-    """Kéo trạng thái từ sổ KHBL về cd_sms_log (theo zalo id, chỉ dòng khcd_pawn). Trả dict đối soát."""
-    ensure_schema(); bay_gio = now()
-    mo = db.all("SELECT id,zalo_message_id,status FROM cd_sms_log WHERE status NOT IN ('cancelled','failed_permanent','seen','missing')")
-    mat = 0
-    if mo:
-        ids = [r['zalo_message_id'] for r in mo if r['zalo_message_id']]
-        so = {}
-        if ids:
-            so = {r['id']: r for r in db.all('SELECT id,status,sent_at,scheduled_at,cancel_reason FROM ' + so_bang() + ' WHERE source_type=%s AND id IN (' + ','.join(['%s'] * len(ids)) + ')', [NGUON] + ids)}
-        for r in mo:
-            z = so.get(r['zalo_message_id'])
-            if not z:
-                db.execute("UPDATE cd_sms_log SET status='missing',synced_at=%s WHERE id=%s", (bay_gio, r['id'])); mat += 1
-            elif z['status'] != r['status']:
-                db.execute('UPDATE cd_sms_log SET status=%s,sent_at=%s,scheduled_at=COALESCE(%s,scheduled_at),cancel_reason=%s,synced_at=%s WHERE id=%s',
-                           (z['status'], z['sent_at'], z['scheduled_at'], z['cancel_reason'], bay_gio, r['id']))
+    ensure_schema(); bay_gio=now()
+    join=SENDER_JOIN
+    reconcile_statuses()
+    mat=db_rowcount("UPDATE cd_sms_log g LEFT JOIN "+so_bang()+join+"""
+        SET g.status='missing',g.synced_at=%s WHERE z.id IS NULL
+        AND g.status IN ('queued','retry','sending')""",(NGUON,bay_gio))
     # Tin ĐANG CHỜ lên lịch trước khi có quy tắc che mã phiếu → che lại ở cả hai sổ (tin đã gửi thì để nguyên làm dấu vết).
     for r in db.all("SELECT id,zalo_message_id,vars_json FROM cd_sms_log WHERE status IN ('queued','retry')"):
         try: bien = json.loads(r['vars_json']) or {}
@@ -273,10 +359,7 @@ def huy_tin_cho(loan_id, ly_do, giu_cycle=None):
     sql = "SELECT id,zalo_message_id FROM cd_sms_log WHERE loan_id=%s AND status IN ('queued','retry')"; params = [loan_id]
     if giu_cycle is not None: sql += ' AND cycle_log_id<>%s'; params.append(giu_cycle)
     for r in db.all(sql, params):
-        if r['zalo_message_id']:
-            db.execute('UPDATE ' + so_bang() + " SET status='cancelled',cancelled_at=%s,cancel_reason=%s,updated_at=%s WHERE id=%s AND source_type=%s AND status IN ('queued','retry')",
-                       (bay_gio, str(ly_do)[:100], bay_gio, r['zalo_message_id'], NGUON))
-        db.execute("UPDATE cd_sms_log SET status='cancelled',cancel_reason=%s,updated_username='hệ thống',updated_at=%s WHERE id=%s", (str(ly_do)[:100], bay_gio, r['id'])); n += 1
+        n += int(_cancel_pending(r['id'], str(ly_do)[:100], 'hệ thống'))
     return n
 
 def sau_giao_dich(loan_id):
@@ -287,71 +370,179 @@ def sau_giao_dich(loan_id):
         current_app.logger.warning('sms.sau_giao_dich(%s): %s', loan_id, exc); return 0
 
 def ra_tin_cho():
-    """Lưới an toàn khi mở trang: tin chờ mà phiếu đã đóng hoặc đã sang chu kỳ mới → hủy."""
-    n = 0
-    for r in db.all("SELECT g.loan_id,g.cycle_log_id,l.loan_state,(SELECT MAX(id) FROM cd_loan_logs x WHERE x.loan_id=g.loan_id AND x.operation_id<>8) cur "
-                    "FROM cd_sms_log g LEFT JOIN cd_loans l ON l.id=g.loan_id WHERE g.status IN ('queued','retry') GROUP BY g.loan_id,g.cycle_log_id,l.loan_state"):
-        if r['loan_state'] != 'ACTIVE': n += huy_tin_cho(r['loan_id'], 'Phiếu đã đóng — tự hủy tin nhắc')
-        elif int(r['cur'] or 0) != int(r['cycle_log_id']): n += huy_tin_cho(r['loan_id'], 'Phiếu có giao dịch mới — tự hủy tin nhắc', giu_cycle=int(r['cur'] or 0))
-    return n
+    """Cut over old age-based queue once, then cancel pending entries outside the current due cycle."""
+    ensure_schema(); legacy_cancelled=0; version=db.one("SELECT v FROM cd_sms_settings WHERE k='days_basis_version'")
+    if not version or version['v']!=_DAYS_BASIS_VERSION:
+        # Old queued messages calculated age from last transaction. Cancel them in both
+        # books so KHBL cannot send an obsolete day count while new rules take effect.
+        loans=db.all("SELECT DISTINCT loan_id FROM cd_sms_log WHERE status IN ('queued','retry')")
+        for row in loans: legacy_cancelled+=huy_tin_cho(row['loan_id'],'Cập nhật cách tính nhắc theo ngày hẹn; vui lòng lên lịch lại')
+        db.execute("INSERT INTO cd_sms_settings (k,v,updated_username,updated_at) VALUES ('days_basis_version',%s,'hệ thống',%s) ON DUPLICATE KEY UPDATE v=VALUES(v),updated_username=VALUES(updated_username),updated_at=VALUES(updated_at)",(_DAYS_BASIS_VERSION,now()))
+    invalid=0
+    query="""SELECT g.loan_id,g.cycle_log_id,l.loan_state,COALESCE(last_log.due_at,l.due_at) due_at,
+      COALESCE(c.cycle_id,0) current_cycle
+      FROM cd_sms_log g LEFT JOIN cd_loans l ON l.id=g.loan_id
+      LEFT JOIN (%s) c ON c.loan_id=l.id
+      LEFT JOIN cd_loan_logs last_log ON last_log.id=c.last_id
+      WHERE g.status IN ('queued','retry')
+      GROUP BY g.loan_id,g.cycle_log_id,l.loan_state,l.due_at,last_log.due_at,c.cycle_id""" % _loan_logs_summary_sql()
+    for r in db.all(query):
+        reason=None
+        if r['loan_state']!='ACTIVE':reason='Phiếu đã đóng — tự hủy tin nhắc'
+        elif int(r['current_cycle'] or 0)!=int(r['cycle_log_id']):reason='Phiếu đã đổi ngày hẹn — tự hủy lịch nhắc cũ'
+        if reason:invalid+=huy_tin_cho(r['loan_id'],reason,giu_cycle=int(r['current_cycle'] or 0) if r['loan_state']=='ACTIVE' else None)
+    return {'logic_cu_da_huy':legacy_cancelled,'stale_cancelled':invalid}
 
 # ── ỨNG VIÊN ──────────────────────────────────────────────────────────────────────────────────
+def _so_ngay_qua_hen(due_at, day):
+    return max(0, (day - parse_date(due_at)).days)
+
+
+def _muc_da_xu_ly(messages):
+    return max([entry['level'] for entry in messages if entry['status'] in DA_XU_LY] or [''],
+               key=lambda level: THU_TU.get(level, 0))
+
+
+def _cho_thanh_ly(days, rules, handled, pending):
+    active = rules['dang_dung']
+    return bool(active and days >= rules['han_chot'] and handled == active[0]['key'] and not pending)
+
+
+def nhac_kiem_ke(loan_ids):
+    """Use the current due date and reminder rules for the checked receipts only."""
+    if not loan_ids:
+        return {}
+    rows = db.all('''SELECT l.id,l.loan_state,COALESCE(last_log.due_at,l.due_at) due_at,
+        COALESCE(g.cycle_id,0) cycle FROM cd_loans l
+        LEFT JOIN (''' + _loan_logs_summary_sql(filter_ids=True) + ''') g ON g.loan_id=l.id
+        LEFT JOIN cd_loan_logs last_log ON last_log.id=g.last_id WHERE l.id IN %s''', (loan_ids, loan_ids))
+    day = today()
+    result = {row['id']: dict(loan_state=row['loan_state'],
+        overdue_days=_so_ngay_qua_hen(row['due_at'], day) if row['loan_state'] == 'ACTIVE' else 0) for row in rows}
+    active = tuple(row['id'] for row in rows if row['loan_state'] == 'ACTIVE')
+    if not active or db.one("""SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
+        AND TABLE_NAME IN ('cd_sms_log','cd_sms_rules','cd_sms_settings')""")['n'] != 3:
+        return result
+    rules = _doc_quy_tac()
+    cycles = {row['id']: int(row['cycle']) for row in rows if row['loan_state'] == 'ACTIVE'
+              and result[row['id']]['overdue_days'] >= rules['han_chot']}
+    if not cycles:
+        return result
+    messages = {lid: [] for lid in cycles}
+    for message in db.all('SELECT loan_id,cycle_log_id,level,status FROM cd_sms_log WHERE loan_id IN %s', (tuple(cycles),)):
+        lid = message['loan_id']
+        if int(message['cycle_log_id']) == cycles[lid]:
+            messages[lid].append(message)
+    for lid, entries in messages.items():
+        days = result[lid]['overdue_days']
+        pending = any(entry['status'] in TRANG_THAI['cho'] for entry in entries)
+        if _cho_thanh_ly(days, rules, _muc_da_xu_ly(entries), pending):
+            result[lid].update(liquidation_cutoff=rules['han_chot'], liquidation_days=days - rules['han_chot'])
+    return result
+
+
 def ung_vien(args):
-    ensure_schema(); qt = quy_tac(); MUC_NHAN = qt['nhan']; cuoi = muc_cuoi()
+    ensure_schema(); qt = quy_tac(); MUC_NHAN = qt['nhan']
     hom_nay = today(); q = (args.get('q') or '').strip()[:60]; loai = args.get('loai', 'can_nhac'); tu = args.get('tu', '')
     where = " WHERE l.loan_state='ACTIVE'"; params = []
     if q: where += " AND (l.sku LIKE %s OR l.phone LIKE %s OR JSON_UNQUOTE(JSON_EXTRACT(l.customer_snapshot,'$.name')) LIKE %s)"; params += ['%' + q + '%'] * 3
     if tu in ('1', '2', '3'): where += ' AND l.safe=%s'; params.append(tu)
-    rows = db.all("SELECT l.id,l.sku,l.phone,l.cust_id,l.principal_balance,l.due_at,l.safe,l.receipt_lost,"
+    rows = db.all("SELECT l.id,l.sku,l.phone,l.cust_id,l.version,l.terms_json,l.interest_from,l.principal_balance,COALESCE(last_log.due_at,l.due_at) due_at,l.due_at loan_due_at,"
+                  "(last_log.due_at IS NOT NULL AND DATE(last_log.due_at)<>DATE(l.due_at)) due_date_mismatch,l.safe,l.receipt_lost,"
                   "JSON_UNQUOTE(JSON_EXTRACT(l.customer_snapshot,'$.name')) customer_name,"
-                  "COALESCE(g.last_at,l.opened_at) last_at,COALESCE(g.last_id,0) cycle,"
+                  "COALESCE(g.last_at,l.opened_at) last_at,COALESCE(g.cycle_id,0) cycle,"
                   "c.muted,c.snooze_until,c.reason mute_reason,c.updated_username mute_by FROM cd_loans l "
-                  "LEFT JOIN (SELECT loan_id,MAX(happened_at) last_at,MAX(id) last_id FROM cd_loan_logs WHERE operation_id<>8 GROUP BY loan_id) g ON g.loan_id=l.id "
+                  "LEFT JOIN ("+_loan_logs_summary_sql()+") g ON g.loan_id=l.id "
+                  "LEFT JOIN cd_loan_logs last_log ON last_log.id=g.last_id "
                   "LEFT JOIN cd_sms_control c ON c.loan_id=l.id" + where + " ORDER BY g.last_at,l.id", params)
     # Lịch sử tin CHU KỲ HIỆN TẠI + tổng đã gửi mọi chu kỳ
     lich = {}
-    for m in db.all("SELECT loan_id,cycle_log_id,level,status,scheduled_at,sent_at FROM cd_sms_log"):
+    for m in db.all("SELECT id,loan_id,cycle_log_id,level,status,scheduled_at,sent_at FROM cd_sms_log"):
         h = lich.setdefault(m['loan_id'], dict(tong_gui=0, gui_gan_nhat=None, theo_cycle={}))
         if m['status'] in TRANG_THAI['gui']:
             h['tong_gui'] += 1
             if m['sent_at'] and (not h['gui_gan_nhat'] or m['sent_at'] > h['gui_gan_nhat']): h['gui_gan_nhat'] = m['sent_at']
         h['theo_cycle'].setdefault(int(m['cycle_log_id']), []).append(m)
-    for r in rows: r['pmv_cust_id'] = r['cust_id']
-    if live.master.enabled():
-        ten = {r['id']: r['customer_name'] for r in rows}; live.master.hydrate(rows)
-        for r in rows: r['customer_name'] = r.get('customer_name') or ten[r['id']]
     out = []; dem = dict(can_nhac=0, nhac1=0, nhac2=0, nhac3=0, nhac4=0, da_lich=0, cho_thanh_ly=0, khong_nhac=0, loi=0, tat_ca=len(rows))
     for r in rows:
-        r['d'] = (hom_nay - parse_date(r['last_at'])).days; r['cycle'] = int(r['cycle'])
+        # Nhập đúng mã phiếu là yêu cầu gửi thủ công; không để chip "Cần nhắc"
+        # che mất phiếu chỉ vì ngày quá hạn chưa tới. Trạng thái ACTIVE, chặn nhắc,
+        # SĐT và các kiểm tra lúc lên lịch vẫn được giữ nguyên.
+        r['tim_dung_ma'] = bool(q and str(r['sku']).casefold() == q.casefold())
+        # Age and reminder levels are anchored to the current maturity date, never to
+        # a non-renewal event such as a lost-receipt report or an unlock session.
+        r['d'] = _so_ngay_qua_hen(r['due_at'], hom_nay); r['cycle'] = int(r['cycle'])
         r['toi_han'] = phan_loai(r['d'])
         h = lich.get(r['id'], dict(tong_gui=0, gui_gan_nhat=None, theo_cycle={})); tin = h['theo_cycle'].get(r['cycle'], [])
-        r['da_xu_ly'] = max([m['level'] for m in tin if m['status'] in DA_XU_LY] or [''], key=lambda k: THU_TU.get(k, 0))
+        r['da_xu_ly'] = _muc_da_xu_ly(tin)
         cho = [m for m in tin if m['status'] in TRANG_THAI['cho']]
         r['cho'] = len(cho); r['cho_luc'] = cho[0]['scheduled_at'] if cho else None; r['cho_muc'] = cho[0]['level'] if cho else ''
         r['co_loi'] = any(m['status'] in TRANG_THAI['loi'] + ('missing',) for m in tin) and THU_TU[r['da_xu_ly']] < THU_TU[r['toi_han']]
         r['tong_gui'] = h['tong_gui']; r['gui_gan_nhat'] = h['gui_gan_nhat']
-        r['hoan'] = bool(r['snooze_until'] and parse_date(r['snooze_until']) >= hom_nay)
+        r['hoan'] = bool(r['snooze_until'] and parse_date(r['snooze_until']) > hom_nay)
         r['khong_nhac'] = bool(r['muted']) or r['hoan']
-        r['can_nhac'] = THU_TU[r['toi_han']] > THU_TU[r['da_xu_ly']]
-        r['cho_thanh_ly'] = r['d'] >= qt['han_chot'] and bool(cuoi) and r['da_xu_ly'] == cuoi and not r['cho']
+        successful = [m for m in tin if m['status'] in TRANG_THAI['gui']]
+        last_sent = max((m['sent_at'] for m in successful if m['sent_at']), default=None)
+        r['mo_gui_lai'] = last_sent + timedelta(days=7) if last_sent else None
+        r['doi_7_ngay'] = bool(successful and (not last_sent or now() < r['mo_gui_lai']))
+        r['thanh_ly_da_gui'] = any(m['level'] == 'nhac4' for m in successful)
+        r['thanh_ly_loi'] = not r['thanh_ly_da_gui'] and any(m['level'] == 'nhac4' and m['status'] in TRANG_THAI['loi'] + ('missing',) for m in tin)
+        r['can_nhac'] = bool(r['toi_han']) and not r['cho'] and not r['doi_7_ngay'] and not r['thanh_ly_da_gui'] and not r['thanh_ly_loi']
+        last_final=max((m for m in tin if m['level']=='nhac4'),key=lambda m:m['id'],default=None)
+        r['cho_thanh_ly'] = bool(r['d']>0 and r['principal_balance']>0 and parse_date(r['interest_from'])<=hom_nay
+           and not r['due_date_mismatch'] and not live.lost_locked(r)
+           and last_final and last_final['status'] in SENT and last_final['sent_at']
+           and (hom_nay-parse_date(last_final['sent_at'])).days>7)
         r['muc'] = r['toi_han'] if r['can_nhac'] else ''
         r['muc_nhan'] = MUC_NHAN.get(r['toi_han'], 'Chưa tới hạn nhắc') if r['can_nhac'] else ('Chờ thanh lý' if r['cho_thanh_ly'] else ('Đã nhắc ' + MUC_NHAN.get(r['da_xu_ly'], '').lower().replace('nhắc ', '') if r['da_xu_ly'] else 'Chưa tới hạn nhắc'))
         r['mau'] = 'bad' if r['cho_thanh_ly'] else (MUC_MAU.get(r['toi_han'], '') if r['can_nhac'] else '')
-        r['sdt'] = chuan_hoa_sdt(r.get('customer_phone') or r['phone']); r['sdt_hien'] = r.get('customer_phone') or r['phone'] or ''
-        r['qua_han'] = max(0, (hom_nay - parse_date(r['due_at'])).days); r['anh_chi'] = anh_chi_cua(r.get('customer_gender'), r['customer_name']); r['ten_goi'] = ten_khong_tien_to(r['customer_name'])
-        r['co_the_gui'] = r['can_nhac'] and bool(r['sdt']) and not r['khong_nhac']
-        r['ly_do'] = ('Đang tắt nhắc' if r['muted'] else 'Hoãn đến ' + parse_date(r['snooze_until']).strftime('%d/%m/%Y')) if r['khong_nhac'] else ('Không có SĐT di động hợp lệ' if not r['sdt'] else ('Đã xử lý mức này' if not r['can_nhac'] else ''))
         if r['khong_nhac']: dem['khong_nhac'] += 1
         elif r['can_nhac']: dem['can_nhac'] += 1; dem[r['toi_han']] += 1
         if r['cho']: dem['da_lich'] += 1
         if r['cho_thanh_ly']: dem['cho_thanh_ly'] += 1
         if r['co_loi']: dem['loi'] += 1
-        giu = (loai == 'tat_ca' or (loai == 'can_nhac' and r['can_nhac'] and not r['khong_nhac']) or (loai in THU_TU and loai and r['can_nhac'] and not r['khong_nhac'] and r['toi_han'] == loai)
+        giu = (r['tim_dung_ma'] or loai == 'tat_ca' or (loai == 'can_nhac' and bool(r['toi_han'])) or (loai in THU_TU and loai and r['toi_han'] == loai)
                or (loai == 'da_lich' and r['cho']) or (loai == 'cho_thanh_ly' and r['cho_thanh_ly']) or (loai == 'khong_nhac' and r['khong_nhac']) or (loai == 'loi' and r['co_loi']))
         if giu: out.append(r)
+
+    # Lọc theo trạng thái trước khi hỏi KHBL. Cả chỉ số tổng hợp và quy tắc chọn
+    # phiếu đều đã tính từ sổ KHCD; chỉ những dòng thực sự render mới cần SĐT,
+    # giới tính và tên hiện hành từ KK để hiển thị/gửi SMS.
+    ten_ghi_nhan = {r['id']: r.get('customer_name') for r in out}
+    for r in out: r['pmv_cust_id'] = r['cust_id']
+    if live.master.enabled():
+        live.master.hydrate_sms(out)
+        for r in out: r['customer_name'] = r.get('customer_name') or ten_ghi_nhan[r['id']]
+    from . import document_contacts as contacts
+    contacts.hydrate(out)
+    for r in out:
+        r['sdt'] = chuan_hoa_sdt(r.get('customer_phone') or r['phone']); r['sdt_hien'] = r.get('customer_phone') or r['phone'] or ''
+        r['qua_han'] = r['d']
+        r['anh_chi'] = anh_chi_cua(r.get('customer_gender'), r['customer_name']); r['ten_goi'] = ten_khong_tien_to(r['customer_name'])
+        r['co_the_gui'] = (r['can_nhac'] or r['tim_dung_ma']) and bool(r['sdt']) and not r['khong_nhac'] and not r['cho'] and not r['doi_7_ngay'] and not r['thanh_ly_da_gui'] and not r['thanh_ly_loi']
+        r['ly_do'] = ('Đang tắt nhắc' if r['muted'] else 'Hoãn đến ' + parse_date(r['snooze_until']).strftime('%d/%m/%Y')) if r['khong_nhac'] else ('Không có SĐT di động hợp lệ' if not r['sdt'] else ('Đã xử lý mức này' if not r['can_nhac'] else ''))
+        if not r['khong_nhac']:
+            if r['thanh_ly_da_gui']: r['ly_do'] = 'Thông báo thanh lý đã gửi thành công · không gửi lại'
+            elif r['thanh_ly_loi']: r['ly_do'] = 'Thông báo thanh lý gửi lỗi · nhân viên gọi điện cho khách'
+            elif r['doi_7_ngay']: r['ly_do'] = 'Chờ đủ 7 ngày · mở gửi ' + r['mo_gui_lai'].strftime('%d/%m/%Y %H:%M') if r['mo_gui_lai'] else 'Thiếu ngày gửi thành công · cần đối soát'
+            elif r['cho']: r['ly_do'] = 'Đã có tin chờ gửi'
     return out, dem
 
 # ── SỔ LỊCH (bên phải) — đọc từ cd_sms_log đã đồng bộ ───────────────────────────────────────────
+def receipt_reminder(p):
+    """Successful reminders in the current appointment cycle, for receipt lookup."""
+    if p['loan_state']!='ACTIVE':return None
+    if not db.one("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='cd_sms_log'")['n']:return None
+    row=db.one("""SELECT COUNT(n.id) count,MAX(n.sent_at) last_sent,MAX(COALESCE(last_log.due_at,p.due_at)) due_at
+      FROM cd_loans p LEFT JOIN ("""+_loan_logs_summary_sql()+""") g ON g.loan_id=p.id
+      LEFT JOIN cd_loan_logs last_log ON last_log.id=g.last_id
+      LEFT JOIN cd_sms_log n ON n.loan_id=p.id AND n.cycle_log_id=COALESCE(g.cycle_id,0)
+        AND n.status IN ('sent','delivered','seen') AND n.sent_at IS NOT NULL AND n.level IN ('nhac1','nhac2','nhac3','nhac4')
+      WHERE p.id=%s""",(p['id'],))
+    if not row or not row['count']:return None
+    return dict(count=int(row['count']),last_sent=row['last_sent'].strftime('%d/%m/%Y'),overdue_days=max(0,(today()-parse_date(row['due_at'])).days))
+
+
 def lich_gui(tab, muc=''):
     """DS tin của Cầm đồ (cd_sms_log đã đồng bộ). tab: cho · gui · loi · huy · tat_ca — muc: '' | nhac1..nhac4."""
     if tab == 'tat_ca': st = sum(TRANG_THAI.values(), ()) + ('missing',)
@@ -397,15 +588,15 @@ def lich_su_phieu(loan_id):
 # ── GHI SỔ ────────────────────────────────────────────────────────────────────────────────────
 def dung_bien(r, level, ghi_chu=None, anh_chi=None):
     cau = ghi_chu or next((m['notes'] for m in quy_tac()['muc'] if m['key'] == level), 'Nhắc hẹn')
-    # GĐ chốt: d = số ngày quá hạn = hôm nay − ngày giao dịch gần nhất ⇒ promise_date là CHÍNH ngày giao dịch đó,
-    # để câu "quá hạn kể từ ngày X – số ngày quá hạn: d" tự khớp nhau.
+    # Mốc hẹn của tin là due_at; days là số ngày quá hẹn tính từ ngày hẹn này.
     return {'pawn_code': che_ma(r['sku'])[:30], 'customer_name': str(r.get('ten_goi') or ten_khong_tien_to(r['customer_name']) or 'Khách hàng')[:30],
-            'anh_chi': str(anh_chi or r.get('anh_chi') or quy_tac()['xung_ho_mac_dinh'])[:30], 'promise_date': parse_date(r['last_at']).strftime('%d/%m/%Y'),
+            'anh_chi': str(anh_chi or r.get('anh_chi') or quy_tac()['xung_ho_mac_dinh'])[:30], 'promise_date': parse_date(r['due_at']).strftime('%d/%m/%Y'),
             'days': str(int(r['d'])), 'notes': dung_notes(cau, r, level)}
 
 def len_lich(loan_ids, muc_chon, gio, ghi_chu):
     """Upsert: mỗi phiếu tối đa MỘT tin chờ trong chu kỳ. Có tin chờ → cập nhật; chưa có → INSERT cả sổ KHBL lẫn cd_sms_log."""
     if not loan_ids: raise BusinessError('Chưa chọn phiếu nào.')
+    dong_bo()  # Recheck sender outcomes before accepting any new schedule.
     kiem_gio(gio); mau = mau_zns(); bay_gio = now(); uid, uname = nguoi(); ket = dict(them=0, sua=0, bo=[])
     ung, _ = ung_vien({'loai': 'tat_ca'}); theo_id = {str(r['id']): r for r in ung}
     for lid in loan_ids:
@@ -413,29 +604,58 @@ def len_lich(loan_ids, muc_chon, gio, ghi_chu):
         if not r: ket['bo'].append('#%s không còn đang cầm' % lid); continue
         if r['khong_nhac']: ket['bo'].append(r['sku'] + ': ' + r['ly_do'].lower()); continue
         if not r['sdt']: ket['bo'].append(r['sku'] + ': không có SĐT di động'); continue
+        if r['thanh_ly_da_gui'] or r['thanh_ly_loi'] or r['doi_7_ngay']: ket['bo'].append(r['sku'] + ': ' + r['ly_do']); continue
         level = muc_chon if muc_chon in THU_TU and muc_chon else r['toi_han']
         if not level: ket['bo'].append(r['sku'] + ': chưa tới hạn nhắc (%d ngày)' % r['d']); continue
         digits, local, masked, ph = r['sdt']; bien = dung_bien(r, level, ghi_chu); bien_json = json.dumps(bien, ensure_ascii=False)
-        cho = db.one("SELECT id,zalo_message_id FROM cd_sms_log WHERE loan_id=%s AND cycle_log_id=%s AND status IN ('queued','retry') ORDER BY id DESC LIMIT 1", (r['id'], r['cycle']))
-        if cho:
-            db.execute('UPDATE ' + so_bang() + " SET scheduled_at=%s,template_data_json=%s,customer_name=%s,customer_phone=%s,recipient_masked=%s,recipient_hash=%s,updated_at=%s WHERE id=%s AND source_type=%s AND status IN ('queued','retry')",
-                       (gio, bien_json, bien['customer_name'], local, masked, ph, bay_gio, cho['zalo_message_id'], NGUON))
-            db.execute('UPDATE cd_sms_log SET scheduled_at=%s,vars_json=%s,d_days=%s,updated_username=%s,updated_at=%s WHERE id=%s', (gio, bien_json, r['d'], uname, bay_gio, cho['id'])); ket['sua'] += 1; continue
-        if THU_TU[level] <= THU_TU[r['da_xu_ly']]: ket['bo'].append('%s: %s đã xử lý trong chu kỳ này' % (r['sku'], quy_tac()['nhan'].get(level, level))); continue
-        khoa = dedupe(r['id'], r['cycle'], level); tracking = uuid.uuid4().hex[:32]
-        cu = db.one('SELECT id,zalo_message_id,status FROM cd_sms_log WHERE dedupe_key=%s', (khoa,))
-        if cu:   # tin cùng mức đã hủy/lỗi → mở lại chính dòng cũ (dedupe_key là UNIQUE ở cả hai sổ)
-            db.execute('UPDATE ' + so_bang() + " SET status='queued',scheduled_at=%s,template_data_json=%s,attempt_count=0,next_retry_at=NULL,error_code=NULL,error_message=NULL,cancelled_at=NULL,cancel_reason=NULL,updated_at=%s WHERE id=%s AND source_type=%s",
-                       (gio, bien_json, bay_gio, cu['zalo_message_id'], NGUON))
-            db.execute("UPDATE cd_sms_log SET status='queued',scheduled_at=%s,vars_json=%s,d_days=%s,cancel_reason=NULL,sent_at=NULL,updated_username=%s,updated_at=%s WHERE id=%s", (gio, bien_json, r['d'], uname, bay_gio, cu['id'])); ket['them'] += 1; continue
-        zid = db.execute('INSERT INTO ' + so_bang() + ' (oa_account_id,template_id,send_rule_id,external_template_id,channel,source_type,source_ref,trn_id,bill_code,cust_id,customer_name,customer_phone,'
-                         'transaction_at,eligible_at,source_status,source_eligible,pay_amount,recipient_ciphertext,recipient_masked,recipient_hash,template_data_json,tracking_id,dedupe_key,status,scheduled_at,'
-                         'attempt_count,estimated_cost,rule_snapshot_json,created_by,created_at,updated_at) VALUES (%s,%s,NULL,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,1,%s,%s,%s,%s,%s,%s,%s,%s,%s,0,%s,%s,%s,%s,%s)',
-                         (OA_ID, mau['id'], mau['template_id'], 'phone', NGUON, str(r['id']), str(r['sku'])[:30], str(r['sku'])[:100], str(r['cust_id'] or '')[:50], bien['customer_name'], local,
-                          r['last_at'], bay_gio, level, Decimal(r['principal_balance'] or 0), KHONG_MA_HOA, masked, ph, bien_json, tracking, khoa, 'queued', gio, mau['price_sdt'],
-                          json.dumps({'rule_name': 'khcd_pawn_' + level, 'template_id': mau['id'], 'external_template_id': mau['template_id'], 'd': r['d'], 'cycle_log_id': r['cycle']}, ensure_ascii=False), uid, bay_gio, bay_gio))
-        db.execute('INSERT INTO cd_sms_log (loan_id,sku,cycle_log_id,level,d_days,vars_json,zalo_message_id,tracking_id,dedupe_key,scheduled_at,status,created_by,created_username,updated_username,created_at,updated_at) '
-                   "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued',%s,%s,%s,%s,%s)", (r['id'], r['sku'], r['cycle'], level, r['d'], bien_json, zid, tracking, khoa, gio, uid, uname, uname, bay_gio, bay_gio))
+        with db.transaction():
+            p=db.one("SELECT loan_state,version FROM cd_loans WHERE id=%s FOR UPDATE",(r['id'],))
+            if not p or p['loan_state']!='ACTIVE' or p['version']!=r['version']:
+                ket['bo'].append(r['sku']+' · phiếu đã thay đổi, cần tải lại')
+                continue
+            cho=db.one("SELECT * FROM cd_sms_log WHERE loan_id=%s AND cycle_log_id=%s AND status IN ('queued','retry','sending') ORDER BY id DESC LIMIT 1 FOR UPDATE",(r['id'],r['cycle']))
+            if cho:
+                sender=sender_row(cho,lock=True)
+                if not sender or sender['status'] not in ('queued','retry') or cho['status']=='sending':
+                    if sender:_copy_sender(cho,sender,now())
+                    ket['bo'].append(r['sku']+' · kiểm tra trạng thái gửi')
+                    continue
+                db.execute('UPDATE ' + so_bang() + " SET scheduled_at=%s,template_data_json=%s,customer_name=%s,customer_phone=%s,recipient_masked=%s,recipient_hash=%s,updated_at=%s WHERE id=%s AND source_type=%s AND status IN ('queued','retry')",
+                           (gio, bien_json, bien['customer_name'], local, masked, ph, bay_gio, cho['zalo_message_id'], NGUON))
+                db.execute('UPDATE cd_sms_log SET scheduled_at=%s,vars_json=%s,d_days=%s,updated_username=%s,updated_at=%s WHERE id=%s', (gio, bien_json, r['d'], uname, bay_gio, cho['id']))
+                ket['sua'] += 1
+                continue
+            khoa = dedupe(r['id'], r['cycle'], level)
+            # Preserve every successful send; each later seven-day reminder has its own key.
+            sent = db.one("SELECT id FROM cd_sms_log WHERE loan_id=%s AND cycle_log_id=%s AND level=%s AND status IN ('sent','delivered','seen') ORDER BY id DESC LIMIT 1", (r['id'], r['cycle'], level))
+            if sent: khoa = hashlib.sha256((khoa + '|repeat|' + str(sent['id'])).encode()).hexdigest()
+            tracking = uuid.uuid4().hex[:32]
+            cu = db.one('SELECT id,zalo_message_id,status FROM cd_sms_log WHERE dedupe_key=%s', (khoa,))
+            if cu:   # tin cùng mức đã hủy/lỗi → mở lại chính dòng cũ (dedupe_key là UNIQUE ở cả hai sổ)
+                log=db.one("SELECT * FROM cd_sms_log WHERE id=%s FOR UPDATE",(cu['id'],))
+                sender=sender_row(log,lock=True) if log else None
+                if (not sender or sender['status'] not in ('cancelled','failed_permanent')
+                        or sender['sent_at'] or log['status']!=sender['status'] or log['dedupe_key']!=khoa
+                        or (level=='nhac4' and sender['status']=='failed_permanent')):
+                    ket['bo'].append(r['sku']+' · cần kiểm tra trạng thái gửi')
+                    continue
+                db.execute('UPDATE '+so_bang()+""" SET status='queued',scheduled_at=%s,template_data_json=%s,
+                    attempt_count=0,next_retry_at=NULL,error_code=NULL,error_message=NULL,cancelled_at=NULL,cancel_reason=NULL,
+                    updated_at=%s WHERE id=%s AND source_type=%s AND status IN ('cancelled','failed_permanent')""",
+                    (gio,bien_json,bay_gio,sender['id'],NGUON))
+                db.execute("""UPDATE cd_sms_log SET status='queued',scheduled_at=%s,vars_json=%s,d_days=%s,
+                    cancel_reason=NULL,sent_at=NULL,updated_username=%s,updated_at=%s WHERE id=%s""",
+                    (gio,bien_json,r['d'],uname,bay_gio,cu['id']))
+                ket['them']+=1
+                continue
+            zid = db.execute('INSERT INTO ' + so_bang() + ' (oa_account_id,template_id,send_rule_id,external_template_id,channel,source_type,source_ref,trn_id,bill_code,cust_id,customer_name,customer_phone,'
+                             'transaction_at,eligible_at,source_status,source_eligible,pay_amount,recipient_ciphertext,recipient_masked,recipient_hash,template_data_json,tracking_id,dedupe_key,status,scheduled_at,'
+                             'attempt_count,estimated_cost,rule_snapshot_json,created_by,created_at,updated_at) VALUES (%s,%s,NULL,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,1,%s,%s,%s,%s,%s,%s,%s,%s,%s,0,%s,%s,%s,%s,%s)',
+                             (OA_ID, mau['id'], mau['template_id'], 'phone', NGUON, str(r['id']), str(r['sku'])[:30], str(r['sku'])[:100], str(r['cust_id'] or '')[:50], bien['customer_name'], local,
+                              r['last_at'], bay_gio, level, Decimal(r['principal_balance'] or 0), KHONG_MA_HOA, masked, ph, bien_json, tracking, khoa, 'queued', gio, mau['price_sdt'],
+                              json.dumps({'rule_name': 'khcd_pawn_' + level, 'template_id': mau['id'], 'external_template_id': mau['template_id'], 'd': r['d'], 'cycle_log_id': r['cycle']}, ensure_ascii=False), uid, bay_gio, bay_gio))
+            db.execute('INSERT INTO cd_sms_log (loan_id,sku,cycle_log_id,level,d_days,vars_json,zalo_message_id,tracking_id,dedupe_key,scheduled_at,status,created_by,created_username,updated_username,created_at,updated_at) '
+                       "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued',%s,%s,%s,%s,%s)", (r['id'], r['sku'], r['cycle'], level, r['d'], bien_json, zid, tracking, khoa, gio, uid, uname, uname, bay_gio, bay_gio))
         ket['them'] += 1
     return ket
 
@@ -446,6 +666,16 @@ def _dong(mid):
     return m
 
 def sua_dong(mid, gio, notes, anh_chi, level=None):
+    ensure_schema()
+    with db.transaction():
+        row=db.one('SELECT * FROM cd_sms_log WHERE id=%s FOR UPDATE',(mid,))
+        sender=sender_row(row,lock=True) if row else None
+        if not sender or sender['status'] not in ('queued','retry'):
+            raise BusinessError('Tin không còn ở trạng thái chờ bên sổ KHBL — tải lại trang để đồng bộ.')
+        return _sua_dong(mid,gio,notes,anh_chi,level)
+
+
+def _sua_dong(mid, gio, notes, anh_chi, level=None):
     """Sửa tin đang chờ: giờ gửi, (tuỳ chọn) xưng hô / câu nhắc, và RULE. Đổi rule ⇒ câu nhắc lấy lại theo rule mới,
     khóa chống trùng tính lại (phiếu + mốc + mức) ở CẢ HAI sổ; mức đó đã có tin khác trong chu kỳ thì từ chối."""
     m = _dong(mid); kiem_gio(gio); bien = json.loads(m['vars_json'] or '{}'); _, uname = nguoi(); bay_gio = now()
@@ -458,11 +688,11 @@ def sua_dong(mid, gio, notes, anh_chi, level=None):
         khoa = dedupe(m['loan_id'], m['cycle_log_id'], level)
         trung = db.one('SELECT id,status FROM cd_sms_log WHERE dedupe_key=%s AND id<>%s', (khoa, mid))
         if trung:
-            if not xoa_dong(trung['id']): raise BusinessError('%s đã có tin ĐÃ GỬI trong chu kỳ này — không đổi sang rule đó được.' % quy_tac()['nhan'].get(level, level))
+            if not _xoa_dong_locked(trung['id']): raise BusinessError('%s đã có tin ĐÃ GỬI trong chu kỳ này — không đổi sang rule đó được.' % quy_tac()['nhan'].get(level, level))
         try: moc = datetime.strptime(bien.get('promise_date', ''), '%d/%m/%Y')
         except ValueError: moc = bay_gio - timedelta(days=int(m['d_days']))
         cau = next(x['notes'] for x in quy_tac()['muc'] if x['key'] == level)
-        bien['notes'] = dung_notes(cau, dict(last_at=moc, d=int(bien.get('days') or m['d_days'])), level)
+        bien['notes'] = dung_notes(cau, dict(due_at=moc, d=int(bien.get('days') or m['d_days'])), level)
     bj = json.dumps(bien, ensure_ascii=False)
     # KHÔNG dựa vào rowcount: MySQL chỉ đếm dòng THAY ĐỔI — lưu lại y nguyên trong cùng một giây sẽ ra 0 và báo lỗi oan.
     if not db.one('SELECT id FROM ' + so_bang() + " WHERE id=%s AND source_type=%s AND status IN ('queued','retry')", (m['zalo_message_id'], NGUON)):
@@ -473,15 +703,22 @@ def sua_dong(mid, gio, notes, anh_chi, level=None):
 
 def huy_dong(mid, ly_do):
     m = _dong(mid); _, uname = nguoi(); ly = str(ly_do or 'Cầm đồ hủy')[:100]
-    db.execute('UPDATE ' + so_bang() + " SET status='cancelled',cancelled_at=%s,cancel_reason=%s,updated_at=%s WHERE id=%s AND source_type=%s AND status IN ('queued','retry')", (now(), ly, now(), m['zalo_message_id'], NGUON))
-    db.execute("UPDATE cd_sms_log SET status='cancelled',cancel_reason=%s,updated_username=%s,updated_at=%s WHERE id=%s", (ly, uname, now(), mid))
+    if not _cancel_pending(m['id'], ly, uname):
+        raise BusinessError('Tin đã chuyển trạng thái ở sổ gửi. Không hủy, vui lòng tải lại.')
+
 
 def xoa_dong(mid):
+    with db.transaction():
+        return _xoa_dong_locked(mid)
+
+
+def _xoa_dong_locked(mid):
     """XÓA HẲN một tin khỏi cả sổ KHBL lẫn cd_sms_log. Tin ĐÃ GỬI / đang gửi thì KHÔNG xóa (giữ dấu vết đối soát).
     Xóa xong, mức đó coi như chưa xử lý ⇒ phiếu hiện lại ở cột trái."""
-    m = db.one('SELECT id,zalo_message_id,status FROM cd_sms_log WHERE id=%s', (mid,))
+    m = db.one('SELECT * FROM cd_sms_log WHERE id=%s FOR UPDATE', (mid,))
     if not m or m['status'] in TRANG_THAI['gui'] + ('sending',): return False
     if m['zalo_message_id']:
+        if not sender_row(m,lock=True) and db.one('SELECT id FROM '+so_bang()+' WHERE id=%s FOR UPDATE',(m['zalo_message_id'],)):return False
         db.execute('DELETE FROM ' + so_bang() + " WHERE id=%s AND source_type=%s AND status NOT IN ('sent','delivered','seen','sending')", (m['zalo_message_id'], NGUON))
         if db.one('SELECT id FROM ' + so_bang() + ' WHERE id=%s AND source_type=%s', (m['zalo_message_id'], NGUON)): return False   # bên sổ đã gửi mất rồi → giữ log
     db.execute('DELETE FROM cd_sms_log WHERE id=%s', (mid,)); return True
@@ -519,12 +756,17 @@ def _an_toan(fn, mac_dinh):
 def trang():
     tab = request.args.get('tab', 'cho'); tab = tab if tab in TRANG_THAI or tab == 'tat_ca' else 'cho'
     muc_loc = request.args.get('muc', ''); muc_loc = muc_loc if muc_loc in THU_TU else ''
-    doi_soat, loi0 = _an_toan(lambda: (ra_tin_cho(), dong_bo())[1] if not current_app.config['DB_READ_ONLY'] else dict(thieu_ben_so=0, khong_co_log=0, vua_mat=0), dict(thieu_ben_so=0, khong_co_log=0, vua_mat=0))
+    app=current_app._get_current_object()
+    _schedule_maintenance(app)
+    doi_soat, loi0 = dict(_maintenance_status), None
     (ung, dem), loi1 = _an_toan(lambda: ung_vien(request.args), ([], {}))
     (lich, tong, theo_muc), loi2 = _an_toan(lambda: lich_gui(tab, muc_loc), ([], dict({k: 0 for k in TRANG_THAI}, tat_ca=0), {}))
     mau, loi3 = _an_toan(mau_zns, None)
     filters = dict(q=request.args.get('q', ''), loai=request.args.get('loai', 'can_nhac'), tu=request.args.get('tu', ''), muc=muc_loc)
     canh_bao = list(dict.fromkeys(x for x in (loi0, loi1, loi2, loi3) if x))
+    if doi_soat.get('logic_cu_da_huy'):
+        canh_bao.append('Đã hủy %d tin đang chờ theo cách tính cũ để tránh gửi sai số ngày; hãy chọn lại phiếu cần lên lịch.' % doi_soat['logic_cu_da_huy'])
+        _maintenance_status['logic_cu_da_huy']=0
     if mau and (mau['status'] != 'ENABLE' or not mau['active']): canh_bao.append('Mẫu ZNS %s "%s" đang %s trên Zalo OA — tin sẽ nằm chờ tới khi KHBL/CARE360 bật mẫu và bộ gửi.' % (mau['template_id'], mau['template_name'], mau['status']))
     if doi_soat['thieu_ben_so'] or doi_soat['khong_co_log']: canh_bao.append('ĐỐI SOÁT: %d tin có trong sổ Cầm đồ nhưng KHÔNG còn bên khj_bl.zalo_messages (xem tab Lỗi) · %d dòng khcd_pawn bên sổ KHBL không có log Cầm đồ.' % (doi_soat['thieu_ben_so'], doi_soat['khong_co_log']))
     return render_template('sms.html', title='Gửi SMS', ung=ung, dem=dem, lich=lich, tong=tong, theo_muc=theo_muc, tab=tab, filters=filters, mau=mau, canh_bao=canh_bao,
@@ -533,6 +775,25 @@ def trang():
 
 def _ve():
     return redirect(url_for('sms.trang', **{k: v for k, v in request.form.items() if k in ('q', 'loai', 'tu', 'tab', 'muc') and v}))
+
+def _sms_xlsx(rows):
+    headers=('STT','Mã biên nhận','Khách hàng','Số điện thoại','Tiền gốc','Giao dịch gần nhất','Số ngày','Ngày hẹn','Mức nhắc','Trạng thái SMS','Đã gửi')
+    values=[headers]
+    for index,row in enumerate(rows,1):
+        try: balance=int(row.get('principal_balance') or 0)
+        except (TypeError,ValueError): balance=0
+        values.append((index,row.get('sku'),row.get('customer_name') or row.get('ten_goi') or '',row.get('sdt_hien') or row.get('phone') or '',balance,row.get('last_at'),row.get('d'),row.get('due_at'),row.get('muc_nhan'),('Đang chờ' if row.get('cho') else ('Đã gửi' if row.get('tong_gui') else 'Chưa gửi')),row.get('tong_gui',0)))
+    return workbook([('Phieu gui SMS', values, (8,20,24,17,18,22,12,16,24,18,12), {4})])
+
+@bp.post('/export-excel')
+def export_excel_route():
+    selected={str(x) for x in request.form.getlist('loan') if str(x).isdigit()}
+    if not selected: raise BusinessError('Chọn ít nhất một phiếu để xuất Excel.')
+    rows,_=ung_vien(request.form)
+    export=[r for r in rows if str(r['id']) in selected and r.get('co_the_gui') and not r.get('cho')]
+    if not export: raise BusinessError('Các phiếu đã chọn không còn đủ điều kiện xuất. Hãy tải lại danh sách.')
+    stream=_sms_xlsx(export)
+    return send_file(stream,mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',as_attachment=True,download_name='Danh_sach_phieu_gui_SMS.xlsx')
 
 def _gio():
     try: return datetime.strptime(request.form.get('gio', ''), '%Y-%m-%dT%H:%M')

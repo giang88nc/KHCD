@@ -41,6 +41,7 @@ DDL = [
  principal_before DECIMAL(18,0) NOT NULL, principal_change DECIMAL(18,0) NOT NULL, principal_after DECIMAL(18,0) NOT NULL,
  interest DECIMAL(18,0) NOT NULL, extra_amount DECIMAL(18,0) NOT NULL, discount_amount DECIMAL(18,0) NOT NULL,
  monthly_rate DECIMAL(12,8) NULL, days INT NULL, actor_legacy VARCHAR(255) NULL,
+ employee_id VARCHAR(30) NULL, employee_name VARCHAR(255) NULL,
  terms_json JSON NOT NULL, legacy_json JSON NOT NULL,
  FOREIGN KEY (loan_id) REFERENCES cd_loans(id), INDEX ix_cd_log_date(happened_at,operation_id), INDEX ix_cd_log_loan(loan_id,id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci''',
@@ -172,7 +173,7 @@ def target(pid):
     result=dict(loan=data,items=[],logs=[],payments=[])
     for name,table,order in [('items','cd_loan_items','line_no'),('logs','cd_loan_logs','legacy_log_id')]:
         rows=db.all('SELECT * FROM '+table+' WHERE loan_id=%s ORDER BY '+order,(loan['id'],))
-        result[name]=[{k:v for k,v in r.items() if k not in ('id','loan_id','request_key','note','actor_id','employee_id','reverses_log_id','count_print')} for r in rows]
+        result[name]=[{k:v for k,v in r.items() if k not in ('id','loan_id','request_key','note','actor_id','employee_id','employee_name','reverses_log_id','count_print')} for r in rows]
     result['payments']=db.all('SELECT l.legacy_log_id,p.channel,p.direction,p.amount,p.bank_snapshot FROM cd_payments p JOIN cd_loan_logs l ON l.id=p.log_id WHERE l.loan_id=%s ORDER BY l.legacy_log_id,p.channel',(loan['id'],))
     return loan,result
 

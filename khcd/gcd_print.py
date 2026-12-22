@@ -105,7 +105,7 @@ def _phien(ctx):
     p = ctx["loan"]
     try:
         log = db.one("SELECT id,operation_id,happened_at,interest_from,due_at,days,interest,"
-                     "principal_change FROM cd_loan_logs"
+                     "principal_before,principal_after,principal_change FROM cd_loan_logs"
                      " WHERE loan_id=%s AND operation_id<>8"
                      " ORDER BY happened_at DESC,id DESC LIMIT 1", (p["id"],))
         if not log:
@@ -142,11 +142,13 @@ def _phien(ctx):
     return {"log_id": log["id"],
             "op": log["operation_id"],
             "nghiep_vu": live.OPS.get(log["operation_id"], ""),
-            "luc": gio.strftime("%H:%M %d/%m/%Y") if hasattr(gio, "strftime") else str(luc),
+            "luc": gio.strftime("%d/%m/%Y %H:%M") if hasattr(gio, "strftime") else str(luc),
             "thu_chi": tien,
             "ngay": int(log["days"] or 0),
             "lai": money(log["interest"] or 0),
             "doi_goc": money(log["principal_change"] or 0),
+            "goc_truoc": money(log["principal_before"] or 0),
+            "goc_moi": money(log["principal_after"] or 0),
             "gia_han": gia_han if gia_han > 0 else 0}
 
 
@@ -222,24 +224,20 @@ def _ma_theo_doi(p, phien):
 
 
 def _tom_tat_giao_dich(phien):
-    """Ba dòng tóm tắt lượt việc trên cuống (Giám đốc chốt 17/09/2026):
-
-        Trả bớt: 7.000.000 ₫        ← Gia hạn thì in "+30 ngày" thay cho số tiền
-        Số ngày cầm: 1 ngày
-        Tiền lời: 11.000 ₫
-
-    Nghiệp vụ ngoài danh sách OP_CO_TOM_TAT → KHÔNG in dòng nào (khối rỗng, template bỏ qua).
-    """
+    """Chi tiết phiên Cầm thêm / Trả bớt / Gia hạn theo mẫu đã chốt."""
     if not phien or phien.get("op") not in OP_CO_TOM_TAT:
         return []
     op = phien["op"]
-    if op == 4:
-        dau = "%s: +%d ngày" % (phien["nghiep_vu"], phien.get("gia_han") or 0)
+    dau = "%s · %s" % (phien["nghiep_vu"].upper(), phien.get("luc") or "")
+    if op in (2, 3):
+        label = "Tiền cầm thêm" if op == 2 else "Tiền trả bớt"
+        dong_goc = "%s: %s đ → Gốc mới: %s đ" % (
+            label, _vnd(abs(phien.get("doi_goc") or 0)), _vnd(phien.get("goc_moi") or 0))
     else:
-        dau = "%s: %s ₫" % (phien["nghiep_vu"], _vnd(abs(phien.get("doi_goc") or 0)))
-    return [dau,
-            "Số ngày cầm: %d ngày" % (phien.get("ngay") or 0),
-            "Tiền lời: %s ₫" % _vnd(phien.get("lai") or 0)]
+        dong_goc = "Gốc giữ nguyên: %s đ" % _vnd(phien.get("goc_moi") or phien.get("goc_truoc") or 0)
+    return [dau, dong_goc,
+            "Thời gian tính lãi: %d ngày" % (phien.get("ngay") or 0),
+            "Tiền lãi: %s đ" % _vnd(phien.get("lai") or 0)]
 
 
 def _noi_dung(ctx, layout):
@@ -249,7 +247,10 @@ def _noi_dung(ctx, layout):
     phien = ctx.get("phien") if "phien" in ctx else _phien(ctx)
     mon = _mon(ctx, layout)
     tien = p["original_principal"] if ct.get("tien") != "du_hien_tai" else p["principal_balance"]
-    mo, den = parse_date(p["opened_at"]), parse_date(p["due_at"])
+    # "Kể từ ngày" và kỳ hạn trên biên nhận là KỲ ĐANG ÁP DỤNG, không phải tuổi của phiếu.
+    # opened_at chỉ dùng cho ngày lập hồ sơ; lấy nó ở đây khiến phiếu gia hạn in 122 ngày kể từ
+    # lần cầm đầu tiên dù interest_from đã được chốt lại ở giao dịch gần nhất.
+    mo, den = parse_date(p["interest_from"]), parse_date(p["due_at"])
     ten = kh.get("name") or ""
     # Giám đốc chốt 17/09/2026: ô "Nhận của Ông/Bà" mang thêm SĐT đã che 4 số giữa.
     che = _che_sdt(kh.get("phone") or p.get("phone"))
@@ -343,12 +344,13 @@ PHIEU_DONG = {"REDEEMED": "Phiếu đã CHUỘC ĐỒ", "LIQUIDATED": "Phiếu �
 def _khoa_in(p):
     """Lý do KHÔNG cho in giấy cầm đồ; chuỗi rỗng = được in.
 
-    Chuộc đồ · Thanh lý · Báo mất không cần in giấy (GĐ chốt 17/09/2026). Xét TRẠNG THÁI PHIẾU
-    chứ không xét lượt gần nhất của _phien: _phien bỏ qua op 8, nên sau khi MỞ KHÓA báo mất lượt
-    gần nhất vẫn là op 7 — mà phiếu đã mở khóa thì phải in lại được. lost_locked đã tính đúng việc đó.
+    Chuộc đồ · Thanh lý · Báo mất không in giấy. Phiếu báo mất tiếp tục bị chặn in sau khi mở khóa;
+    chỉ in lại được sau khi có một phiên nghiệp vụ tiếp theo.
     """
     if p.get("loan_state") in PHIEU_DONG:
         return PHIEU_DONG[p["loan_state"]] + " — không cần in giấy."
+    if int(p.get("last_operation_id") or 0) == 7:
+        return "Phiếu đang ở phiên BÁO MẤT — không in giấy."
     if live.lost_locked(p):
         return "Phiếu đang KHÓA BÁO MẤT — mở khóa báo mất rồi mới in lại được."
     return ""

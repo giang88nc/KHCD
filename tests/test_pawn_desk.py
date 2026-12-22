@@ -8,7 +8,7 @@ import pytest
 from khcd import pawn_desk as D, customer_master as M, db, services
 from khcd.domain import BusinessError, today, quote
 
-GOLDS=[dict(id='99',name='VÀNG 9999',unit='chỉ')]
+GOLDS=[dict(id='99',name='VÀNG 9999',unit='chỉ',price=1234567)]
 def item(**kw):return dict(gold='99',description='Nhẫn thử',gross='3.1000',stone='0.1000',price='1234567',**kw)
 def data_items(rows):return {'items_json':json.dumps(rows)}
 
@@ -18,7 +18,9 @@ def test_weights_and_prices_recomputed_not_trusted():
     assert result[0]['subtotal']=='3703701'
     assert D.summary(result).count('[99] Nhẫn thử 3.00c')==3
     row=item();row.update(gross='0.0001',stone='0',price='5000')
-    assert D.items(data_items([row]),GOLDS)[0]['subtotal']=='1'
+    with pytest.raises(BusinessError,match='đã thay đổi'):
+        D.items(data_items([row]),GOLDS)
+    assert D.items(data_items([row]),[dict(GOLDS[0],price=5000)])[0]['subtotal']=='1'
 
 @pytest.mark.parametrize('changes',[{'gold':'#'},{'gross':'NaN'},{'gross':'0.00001'},{'stone':'4'},{'stone':'-1'},{'price':'1.1'},{'description':''}])
 def test_invalid_items_rejected(changes):
@@ -75,7 +77,7 @@ def desk_app(app,monkeypatch):
 
 def form_data():
     return dict(csrf_token='token',request_key=secrets.token_hex(16),desk_version='2',customer_id='CU_DESK_TEST',
-        items_json=json.dumps([item()]*3),employee_id='EMP_TEST',value='10000000',date1=str(today()),term='30',monthly_rate='2.5',
+        items_json=json.dumps([dict(item(),price='6000000')]*3),employee_id='EMP_TEST',value='10000000',date1=str(today()),term='30',monthly_rate='2.5',
         pay_cash='1',pay_bank='1',bank_amount='6000000',bank_name='TEST',bank_account='123',bank_holder='TEST')
 
 def test_atomic_multi_item_bank_photo_replay_and_cancel(desk_app,client):

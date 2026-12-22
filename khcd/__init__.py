@@ -17,8 +17,8 @@ def create_app(test_config=None):
     app.config.update({k: os.getenv(k, default) for k, default in {
         'DB_HOST':'127.0.0.1','DB_PORT':'3308','DB_NAME':'khj_cd',
         'DB_USER':'khj_admin','DB_PASSWORD':'','SECRET_KEY':'',
-        'AUTH_SOURCE_DB':'khj_bl','RETAIL_URL':'https://tiemvangkimhanh2:8100',
-        'CD_LIVE':'1','CUSTOMER_MASTER':'kk','CUSTOMER_BRIDGE_KEY_FILE':'instance/customer-bridge.key',
+        'DOCUMENT_CONTACT_DB':'khj_bl','AUTH_SOURCE_DB':'khj_bl','THAU_NHOM_DB':'khj_bl','RETAIL_URL':'https://tiemvangkimhanh2:8100',
+        'CD_LIVE':'1','KK_OFFLINE_HOURS':'24','CUSTOMER_MASTER':'kk','CUSTOMER_BRIDGE_KEY_FILE':'instance/customer-bridge.key',
         'LEGACY_PAWN_IMAGE_ROOT':'D:/PYTHON/KHCD/media/pawn',
         'PMV_MSSQL_HOST':'','PMV_MSSQL_DB':'','PMV_MSSQL_USER':'','PMV_MSSQL_PASSWORD':'',
         'PMV_MSSQL_ODBC_DRIVER':'SQL Server Native Client 10.0',
@@ -42,6 +42,10 @@ def create_app(test_config=None):
     app.register_blueprint(conversion_bp)
     from .loans import bp as loans_bp
     app.register_blueprint(loans_bp)
+    from .inventory import bp as inventory_bp
+    app.register_blueprint(inventory_bp)
+    from .liquidation import bp as liquidation_bp
+    app.register_blueprint(liquidation_bp)
     from .transactions import bp as transactions_bp
     app.register_blueprint(transactions_bp)
     from .sms import bp as sms_bp

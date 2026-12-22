@@ -1,7 +1,9 @@
 {% extends 'base.html' %}{% from '_parts.html' import empty with context %}
-{% block page_assets %}<link rel="stylesheet" href="{{ url_for('static',filename='loan-list.css') }}?v=20260917a"><script defer src="{{ url_for('static',filename='loan-list.js') }}?v=20260917a"></script>{% endblock %}
+{% block page_assets %}<link rel="stylesheet" href="{{ url_for('static',filename='loan-list.css') }}?v=20261011-status-filter"><script defer src="{{ url_for('static',filename='loan-list.js') }}?v=20261222-safe"></script>
+{% if cd_live and available %}<link rel="stylesheet" href="{{ url_for('static',filename='loan-inventory.css') }}?v=6"><script defer src="{{ url_for('static',filename='loan-inventory.js') }}?v=6"></script>{% endif %}
+{% endblock %}
 {% block content %}
-<div class="page-heading"><div><div class="eyebrow">QUẢN LÝ BIÊN NHẬN</div><h1>Biên nhận</h1><p>Phiếu cầm đang vận hành trên sổ SQL mới · xếp theo giao dịch gần nhất.</p></div><div class="ll-actions"><a class="btn" href="{{ url_for('web.pawns') }}">Phiếu cũ / Chuyển đổi</a><a class="btn btn-primary" href="{{ url_for('web.pawn_new') }}">{{ icon('plus') }} Lập phiếu cầm</a></div></div>
+<div class="page-heading"><div><div class="eyebrow">QUẢN LÝ BIÊN NHẬN</div><h1>Biên nhận</h1><p>Phiếu cầm đang vận hành trên sổ SQL mới · xếp theo giao dịch gần nhất.</p></div><div class="ll-actions"><button type="button" class="btn ll-lost-open" data-view="{{ url_for('loans.lost_list') }}" data-modal-label="Danh sách phiếu báo mất">BÁO MẤT <span class="ll-count-badge" aria-label="Số phiếu báo mất">{{ lost_count|default(0)|num }}</span></button><button type="button" class="btn ll-liquidation-open" data-liquidation-open>THANH LÝ <span class="ll-count-badge" data-liquidation-eligible-count aria-label="Phiếu đủ điều kiện thanh lý">…</span></button>{% if cd_live and available %}<button type="button" class="btn btn-primary" id="inventory-open" aria-haspopup="dialog" aria-controls="loan-inventory" hidden>KIỂM KÊ CẦM ĐỒ</button>{% endif %}</div></div>
 {% if not available %}<div class="notice">{{ icon('info') }} Chưa có đủ bảng SQL mới. Cần hoàn tất bước tạo cấu trúc chuyển đổi.</div>{% endif %}
 <section class="panel ll-panel">
  <form class="ll-filter" method="get" action="{{ url_for('loans.listing') }}">
@@ -9,23 +11,24 @@
   <label class="ll-search">{{ icon('search') }}<input name="q" value="{{ filters.q }}" placeholder="Mã biên nhận · SĐT · tên khách" aria-label="Tìm biên nhận" autocomplete="off"></label>
   <label class="ll-state"><span>Trạng thái</span><select name="state" aria-label="Trạng thái">{% for key,label in state_filters %}<option value="{{ key }}" {{ 'selected' if filters.state==key }}>{{ label }}</option>{% endfor %}</select></label>
   <button class="btn btn-primary ll-submit">Lọc</button>
-  {% if filters.q or filters.state!='all' or not is_today %}<a class="btn btn-small ll-clear" href="{{ url_for('loans.listing') }}">Xóa lọc</a>{% endif %}
+  {% if filters.q or filters.state!='all' or filters.scope=='all' or not is_today %}<a class="btn btn-small ll-clear" href="{{ url_for('loans.listing') }}">Xóa lọc</a>{% endif %}
  </form>
  <div class="ll-summary" aria-live="polite">
   <div><span>Biên nhận</span><b>{{ total|num }}</b></div>
   <div><span>Đang cầm</span><b>{{ summary.active|num }}</b></div>
   <div class="{{ 'is-warn' if summary.overdue }}"><span>Quá hạn</span><b>{{ summary.overdue|num }}</b></div>
   <div class="is-money"><span>Tổng dư gốc</span><b>{{ summary.principal|vnd }} đ</b></div>
-  <p class="ll-hint">{% if filters.q %}Đang tìm theo "<b>{{ filters.q }}</b>" trên toàn bộ sổ — khoảng ngày không áp dụng.{% else %}Phiếu có giao dịch từ <b>{{ filters.d1|datevn }}</b> đến <b>{{ filters.d2|datevn }}</b>{% if is_today %} (hôm nay){% endif %}.{% endif %}</p>
+  <p class="ll-hint">{% if filters.q %}Đang tìm theo "<b>{{ filters.q }}</b>" trên toàn bộ sổ — khoảng ngày không áp dụng.{% elif filters.scope=='all' %}Toàn bộ sổ · khoảng ngày không áp dụng.{% else %}Phiếu có giao dịch từ <b>{{ filters.d1|datevn }}</b> đến <b>{{ filters.d2|datevn }}</b>{% if is_today %} (hôm nay){% endif %}.{% endif %}</p>
  </div>
  {% if rows %}
  <div class="table-wrap"><table class="ll-table">
-  <thead><tr><th>Biên nhận</th><th>Khách hàng</th><th>Tài sản</th><th class="right">Dư gốc</th><th class="right">Lãi / tháng</th><th>Hẹn chuộc</th><th>Giao dịch gần nhất</th><th>Trạng thái</th><th class="right"></th></tr></thead>
+  <thead><tr><th>Biên nhận</th><th>Khách hàng</th><th>Tài sản</th><th class="right">Giá trị</th><th class="right">Dư gốc</th><th class="right">Lãi / tháng</th><th>Hẹn chuộc</th><th>Giao dịch gần nhất</th><th>Trạng thái</th><th class="right"></th></tr></thead>
   <tbody>{% for r in rows %}
   <tr data-loan="{{ r.id }}" class="{{ 'is-overdue' if r.overdue_days }}">
    <td><button type="button" class="code ll-code" data-view="{{ url_for('loans.modal',loan_id=r.id) }}">{{ r.sku }}</button><small>Lập {{ r.opened_at|datevn }}{% if r.receipt_lost %} · <em class="ll-lost">Mất biên nhận</em>{% endif %}</small></td>
    <td><strong>{{ r.customer_name or 'Chưa có tên' }}</strong><small>{{ r.customer_phone or r.phone or 'Thiếu SĐT' }}{% if not r.cust_id %} · <em class="ll-lost">Chưa nối KK</em>{% endif %}</small></td>
    <td>{% if r.item_count %}{{ r.item_count }} món<small class="ll-clip" title="{{ r.first_item or '' }}">{{ r.first_item or '' }}</small>{% else %}<span class="muted">Chưa tách món</span>{% endif %}</td>
+   {% include '_loan_value_cell.html' %}
    <td class="right money">{{ r.principal_balance|vnd }}</td>
    <td class="right">{{ r.monthly_rate|rate }}%</td>
    <td>{{ r.due_at|datevn }}{% if r.overdue_days %}<small class="ll-over">Quá {{ r.overdue_days }} ngày</small>{% endif %}</td>
@@ -38,4 +41,27 @@
  <div class="pagination"><span>{{ total|num }} biên nhận <span class="muted">· Trang {{ page }} / {{ pages }}</span></span><div>{% if page>1 %}<a class="btn btn-small" href="{{ url_for('loans.listing',page=page-1,**filters) }}">← Trước</a>{% endif %}{% if page<pages %}<a class="btn btn-small" href="{{ url_for('loans.listing',page=page+1,**filters) }}">Sau →</a>{% endif %}</div></div>
 </section>
 <dialog id="ll-modal" class="ll-modal" aria-label="Chi tiết biên nhận"><div class="ll-modal-body" data-modal-body><p class="ll-loading">Đang tải…</p></div></dialog>
+<dialog id="ll-liquidation" class="ll-modal ll-liquidation" aria-label="Thanh lý"><div class="ll-liquidation-body">
+ <header class="ll-liquidation-head"><div><span class="eyebrow">QUẢN LÝ BIÊN NHẬN</span><h2>THANH LÝ</h2></div><button type="button" class="lm-close" data-liquidation-close aria-label="Đóng">×</button></header>
+ <form class="ll-liquidation-filter" data-liquidation-form>
+  <label class="ll-liquidation-state"><span>Trạng thái</span><select name="state" aria-label="Trạng thái thanh lý"><option value="PENDING" selected>Chờ thanh lý</option><option value="LIQUIDATED">Đã thanh lý</option></select></label>
+  <label class="ll-liquidation-sku"><span>Quét QR / mã phiếu</span><input name="q" autocomplete="off" placeholder="KH2…" autofocus></label>
+  <label class="ll-liquidation-date"><span>Từ</span><input type="date" name="d1" value="{{ today_value }}" required></label>
+  <label class="ll-liquidation-date"><span>Đến</span><input type="date" name="d2" value="{{ today_value }}" required></label>
+  <input type="hidden" name="csrf_token" value="{{ session.csrf }}"><button class="btn" type="button" data-liquidation-filter>LỌC</button><button class="btn ll-reminders-open" type="button" data-liquidation-reminders>DS NHẮC <span class="ll-count-badge" data-liquidation-reminding-count aria-label="Phiếu đang nhắc thanh lý">…</span></button>
+ </form>
+ <p class="ll-liquidation-message" data-liquidation-message aria-live="polite"></p>
+ <section class="ll-liquidation-card ll-liquidation-confirm"><h3><span>XÁC NHẬN THANH LÝ <small data-liquidation-count>0 phiếu · Chờ Duyệt: <b data-pending-count>0</b></small></span><span class="ll-liquidation-head-actions"><button type="button" class="btn btn-small" data-liquidation-clear>Clear</button><button type="button" class="btn btn-small btn-primary" data-liquidation-approve>Duyệt</button></span></h3><div class="ll-liquidation-scroll"><table class="ll-liquidation-table"><thead><tr><th>Biên nhận</th><th>Khách hàng</th><th class="right">Gốc</th><th class="right">Lãi</th><th>Tiền thanh lý thực tế · tiền mặt</th><th>Trạng thái</th><th></th></tr></thead><tbody data-liquidation-queue><tr><td colspan="7" class="ll-loading">Đang tải…</td></tr></tbody></table></div><footer class="ll-liquidation-total"><span><span data-sum-label>Chờ duyệt</span>: <b data-sum-count>0</b> phiếu</span><span>Gốc <b data-sum-principal>0</b></span><span>+ Lãi <b data-sum-interest>0</b></span><strong>= Gốc + lãi <b data-sum-total>0</b></strong><span>Doanh thu ghi nhận <b data-sum-realized>0</b></span></footer></section>
+</div></dialog>
+<dialog id="ll-liquidation-reminders" class="ll-modal ll-reminders-modal" aria-label="Danh sách nhắc thanh lý"><div class="ll-liquidation-body">
+ <header class="ll-liquidation-head">
+  <div><span class="eyebrow">THEO DÕI THÔNG BÁO THANH LÝ</span><h2>DANH SÁCH NHẮC THANH LÝ</h2></div>
+  <div class="ll-liquidation-head-actions">
+   <a class="btn btn-small" data-export-reminders href="{{ url_for('liquidation.reminders') }}/excel" aria-label="Xuất Excel danh sách đã gửi thông báo thanh lý">Excel</a>
+   <button type="button" class="lm-close" data-reminders-close aria-label="Đóng">×</button>
+  </div>
+ </header>
+ <section class="ll-liquidation-card ll-reminder-group ll-reminder-unified"><h3><span><span data-reminders-heading>ĐÃ GỬI THÔNG BÁO THANH LÝ</span> <span class="ll-count-badge" data-reminders-total>0</span></span><span class="ll-reminder-legend"><span class="ll-reminder-status is-soon">Sắp thanh lý <b data-reminding-total>0</b></span><span class="ll-reminder-status is-needed">Cần thanh lý <b data-waiting-total>0</b></span></span></h3><div class="ll-liquidation-scroll"><table class="ll-liquidation-table"><thead><tr><th>Biên nhận</th><th>Khách hàng</th><th>Đã gửi</th><th class="right">Ngày sau gửi</th><th class="right">Quá hẹn</th><th>Trạng thái</th></tr></thead><tbody data-liquidation-waiting></tbody></table></div></section>
+</div></dialog>
+{% if cd_live and available %}{% include '_loan_inventory.html' %}{% endif %}
 {% endblock %}

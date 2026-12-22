@@ -29,6 +29,8 @@ def listing():
         args=dict(d1=request.args.get('d1') or str(today()),d2=request.args.get('d2') or str(today()),
                   q=request.args.get('q',''),kind=kind,page=request.args.get('page','1'))
         data=live.sessions(args)
+        from .loan_values import hydrate
+        hydrate(data['rows'],key='loan_id')
         for r in data['rows']:
             r['when']=when(r['happened_at']);r['op_class']=OP_CLASS.get(r['operation_id'],'op-neutral')
             r['net_value']=Decimal(r['net'])
@@ -46,6 +48,7 @@ def context(log_id):
     customer_live=False
     if loan['cust_id']:
         try:customer=live.master.get(loan['cust_id'])['customer'];customer_live=True
+        except live.master.Unavailable:customer=live.master.continuity.supplement(loan,customer)
         except BusinessError:pass
     log['operation']=live.OPS.get(log['operation_id'],'Khác');log['op_class']=OP_CLASS.get(log['operation_id'],'op-neutral')
     log['when']=stamp(log['happened_at']);log['net']=log['cash']+log['bank']
@@ -77,3 +80,25 @@ def context(log_id):
 @bp.get('/<int:log_id>/xem')
 def modal(log_id):
     return render_template('_transaction_modal.html',**context(log_id))
+
+
+def ma_tran_nv(d1, d2):
+    """Ma trận SỐ LƯỢT: nhân viên tiếp nhận × nghiệp vụ trong kỳ [d1, d2] — chỉ đếm, không tiền.
+    NV = EmpID ghi trên dòng cd_loan_logs (phiên tại quầy), thiếu thì lấy EmpID của phiếu (dòng chuyển từ nguồn cũ).
+    Tên NV tra DS nhân viên KK (cache 10 phút), thiếu thì lấy employee_name của phiếu. Bỏ 'Mở khóa báo mất' như Thống kê."""
+    from datetime import timedelta
+    from .domain import parse_date
+    rows = db.all("SELECT COALESCE(NULLIF(l.employee_id,''),p.employee_id,'') emp,MAX(COALESCE(NULLIF(l.employee_name,''),p.employee_name)) ten_phieu,l.operation_id op,COUNT(*) n "
+                  "FROM cd_loan_logs l JOIN cd_loans p ON p.id=l.loan_id WHERE l.happened_at>=%s AND l.happened_at<%s AND l.operation_id<>8 GROUP BY emp,l.operation_id",
+                  (parse_date(d1), parse_date(d2) + timedelta(days=1)))
+    ten = {}
+    try: ten = {str(e['EmpID']): e['EmpName'] for e in live.master.desk_employees()}
+    except BusinessError: pass
+    ops = [k for k in live.OPS if k not in (0, 6, 8)]   # bỏ Hủy phiên · Thanh lý · Mở khóa (GĐ chốt 25/09)
+    nv = {}
+    for r in rows:
+        e = nv.setdefault(r['emp'] or '', dict(emp=r['emp'] or '', ten=ten.get(r['emp'] or '') or r['ten_phieu'] or ('Chưa gán NV' if not r['emp'] else r['emp']), dem={k: 0 for k in ops}, tong=0))
+        if r['op'] in e['dem']: e['dem'][r['op']] += int(r['n']); e['tong'] += int(r['n'])
+    ds = sorted(nv.values(), key=lambda x: -x['tong'])
+    cot = {k: sum(x['dem'][k] for x in ds) for k in ops}
+    return dict(ops=[(k, live.OPS[k]) for k in ops], nv=ds, cot=cot, tong=sum(cot.values()))

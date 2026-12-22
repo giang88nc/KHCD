@@ -1,0 +1,82 @@
+<dialog id="loan-inventory" class="ll-modal ki-dialog" aria-labelledby="ki-title"
+        data-api="{{ url_for('loans.listing') }}/kiem-ke" data-csrf="{{ session.csrf }}"
+        data-readonly="{{ '1' if readonly else '0' }}">
+  <header class="ki-head">
+    <h2 id="ki-title">Kiểm kê cầm đồ</h2>
+    <button type="button" class="btn btn-small" id="ki-history" hidden>Lịch sử</button>
+    <button type="button" class="lm-close" id="ki-close" aria-label="Đóng">×</button>
+  </header>
+  <div class="ki-body">
+    <p id="ki-result" class="ki-result" role="status" hidden></p>
+    <section id="ki-setup" aria-label="Mở phiên và lịch sử">
+      <form id="ki-start" class="ki-tools">
+        <label>Phạm vi kiểm kê
+          <select name="scope" required>
+            <option value="all">Tất cả tủ</option><option value="1">Tủ 18K</option>
+            <option value="2">Tủ 24K</option><option value="3">Tủ đồ lớn</option>
+            <option value="unassigned">Chưa gán tủ</option>
+          </select>
+        </label>
+        <button class="btn btn-primary" type="submit">Mở phiên mới</button>
+      </form>
+      <h3 id="ki-history-title" tabindex="-1">Lịch sử kiểm kê</h3>
+      <p class="muted">Hiện các phiên trong 3 tháng gần nhất hoặc phiên mới nhất còn lưu. Chọn <strong>Kiểm tiếp</strong> trên cùng mã phiên để đồng kiểm.</p>
+      <div class="ki-scroll"><table class="ll-table ki-history-table">
+        <thead><tr>
+          <th scope="col">Phiên</th><th scope="col">Phạm vi</th><th scope="col">Người mở</th><th scope="col">Trạng thái</th>
+          <th scope="col" class="right" title="Bao đã kiểm trong danh sách theo sổ">Đã kiểm</th>
+          <th scope="col" class="right">Chưa kiểm</th><th scope="col" class="right">Tổng số</th>
+          <th scope="col" class="right" title="Bao đã kiểm thuộc diện cần thanh lý theo Quy tắc nhắc hẹn">Cần thanh lý</th>
+          <th scope="col">Thao tác</th>
+        </tr></thead>
+        <tbody id="ki-history-rows"></tbody>
+      </table></div>
+      <button type="button" id="ki-more" class="btn btn-small" hidden>Xem thêm</button>
+    </section>
+    <section id="ki-work" aria-label="Đối chiếu bao đồ" hidden>
+      <div class="ki-meta">
+        <strong id="ki-session-label"></strong>
+        <span id="ki-session-state" class="muted"></span>
+        <span id="ki-sync" class="muted" hidden>Đồng bộ trực tiếp</span>
+      </div>
+      <dl class="ki-stats" aria-label="Thống kê phiên kiểm kê">
+        <div><dt>Theo sổ</dt><dd id="ki-expected">0</dd></div>
+        <div><dt>Đã kiểm theo sổ</dt><dd id="ki-checked">0</dd></div>
+        <div><dt>Chưa kiểm</dt><dd id="ki-missing">0</dd></div>
+        <div><dt>Ngoài danh sách</dt><dd id="ki-extra">0</dd></div>
+        <div><dt>Đã kiểm có lưu ý</dt><dd id="ki-warnings">0</dd></div>
+      </dl>
+      <p id="ki-legacy" class="ki-legacy" hidden></p>
+      <div class="ki-inputs">
+        <form id="ki-scan" class="ki-scan-line">
+          <label for="ki-code">Quét mã</label>
+          <input id="ki-code" name="code" type="text" autocomplete="off" spellcheck="false" maxlength="256" placeholder="QR trên bao · Enter" required>
+          <button class="btn btn-primary" type="submit" value="scanner">Ghi nhận</button>
+          <button class="btn" type="submit" value="manual">Nhập tay</button>
+        </form>
+        <div class="ki-search-line">
+          <label for="ki-search">Tìm mã</label>
+          <input id="ki-search" type="search" autocomplete="off" placeholder="Mã biên nhận">
+        </div>
+        <select id="ki-filter" aria-label="Hiển thị danh sách"><option value="checked">Đã kiểm</option><option value="missing">Chưa kiểm</option><option value="all">Tất cả</option></select>
+        <span id="ki-total" class="muted"></span>
+      </div>
+      <div id="ki-last" class="ki-last" hidden></div>
+      <div class="ki-scroll"><table class="ll-table ki-bag-table">
+        <colgroup><col class="ki-col-code"><col class="ki-col-safe"><col><col class="ki-col-recorded"><col class="ki-col-remove"></colgroup>
+        <thead><tr><th scope="col">Mã biên nhận</th><th scope="col">Tủ theo sổ</th><th scope="col">Tình trạng và lưu ý</th><th scope="col">Ghi nhận</th><th scope="col">Bỏ mã</th></tr></thead>
+        <tbody id="ki-bags"></tbody>
+      </table></div>
+      <div class="ki-toolbar ki-pagination" id="ki-pages" hidden>
+        <button type="button" class="btn btn-small" id="ki-prev">Trước</button><span id="ki-page"></span>
+        <button type="button" class="btn btn-small" id="ki-next">Sau</button>
+      </div>
+      <footer class="ki-toolbar ki-actions">
+        <button type="button" class="btn" id="ki-clear">Clear All</button>
+        <a class="btn" id="ki-excel">Xuất Excel</a>
+        <button type="button" class="btn" id="ki-save">Tạm dừng</button>
+        <button type="button" class="btn btn-primary" id="ki-finish">Chốt phiên</button>
+      </footer>
+    </section>
+  </div>
+</dialog>

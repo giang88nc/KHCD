@@ -15,10 +15,10 @@
  }
  function picked(e){const input=e.target;if(!input.matches('[data-photo-input]')||locked)return;const file=e.detail?.file||input._capturedFile||input.files?.[0];if(!file)return;
   if(file.size>15*1024*1024){restore(input);input.closest('[data-photo]').querySelector('[data-cat-tt]').textContent='Ảnh tối đa 15 MB.';return;}
-  controls(input);send('file',{name:input.name,file,user:true,parsed:!!e.detail?.fromScan});input.closest('[data-photo]').querySelector('[data-cat-tt]').textContent='';
+  controls(input);send('file',{name:input.name,file,user:true,parsed:!!e.detail?.fromScan,qrText:e.detail?.qrText||''});input.closest('[data-photo]').querySelector('[data-cat-tt]').textContent='';
  }
  document.addEventListener('change',picked);document.addEventListener('khbl:anh-dat',picked);
- inputs.forEach(input=>{const box=input.closest('[data-photo]').querySelector('[data-xem]');box.tabIndex=0;box.setAttribute('role','button');box.setAttribute('aria-label','Xem '+input.closest('[data-photo]').dataset.label);const view=e=>{if(!box.querySelector('img'))return;e.preventDefault();e.stopPropagation();send('view',{name:input.name});};box.addEventListener('click',view);box.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' ')view(e);});const button=document.createElement('button');button.type='button';button.className='photo-remove khbl-btn khbl-btn--outline';button.textContent='×';button.title='Bỏ ảnh vừa chọn';button.setAttribute('aria-label','Bỏ ảnh vừa chọn');button.addEventListener('click',()=>{restore(input);send('file',{name:input.name,file:null,user:true});});input.closest('[data-photo]').querySelector('.kh-anh__actions').append(button);controls(input);});
+ inputs.forEach(input=>{const box=input.closest('[data-photo]').querySelector('[data-xem]');box.tabIndex=0;box.setAttribute('role','button');box.setAttribute('aria-label','Xem '+input.closest('[data-photo]').dataset.label);const view=e=>{if(!box.querySelector('img'))return;e.preventDefault();e.stopPropagation();send('view',{name:input.name});};box.addEventListener('click',view);box.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' ')view(e);});const button=document.createElement('button');button.type='button';button.className='photo-remove khbl-btn khbl-btn--outline';button.textContent='📲';button.title='Chọn ảnh đã lưu từ điện thoại';button.setAttribute('aria-label','Chọn ảnh đã lưu từ điện thoại cho '+input.closest('[data-photo]').dataset.label);button.addEventListener('click',()=>send('picker',{name:input.name}));input.closest('[data-photo]').querySelector('.kh-anh__actions').append(button);controls(input);});
  window.closeKhblModal=()=>{window.__khblStopCamera?.();window.khblKhCatDong?.();};
  const camera=document.getElementById('kh-camera'),crop=document.getElementById('kh-cat-root');
  function expanded(){const open=!!camera?.open||!!crop?.innerHTML.trim();document.body.classList.toggle('photo-expanded',open);send('expand',{open});}
@@ -28,6 +28,7 @@
   if(type==='lock'){locked=!!detail.locked;if(locked){customer=detail.id||'';sources=detail.photos||{};inputs.forEach(restore);window.closeKhblModal();}inputs.forEach(controls);}
   if(type==='reset'){locked=false;customer='';sources={};form.querySelector('[name=CustID]').value='';inputs.forEach(restore);window.closeKhblModal();}
   if(type==='qr'&&!locked){const input=inputs.find(i=>i.name==='anh_qr');if(input&&detail.file){input._capturedFile=detail.file;try{const dt=new DataTransfer();dt.items.add(detail.file);input.files=dt.files;}catch(_){}input.dispatchEvent(new CustomEvent('khbl:anh-dat',{bubbles:true,detail:{file:detail.file,fromScan:true}}));}}
+  if(type==='picker-file'&&!locked){const input=inputs.find(i=>i.name===detail.name);if(input&&detail.file){input._capturedFile=detail.file;try{const dt=new DataTransfer();dt.items.add(detail.file);input.files=dt.files;}catch(_){}input.dispatchEvent(new CustomEvent('khbl:anh-dat',{bubbles:true,detail:{file:detail.file,fromPicker:true,qrText:detail.qrText||''}}));}}
  });
  form.addEventListener('submit',e=>e.preventDefault());window.addEventListener('beforeunload',()=>window.__khblStopCamera?.());send('ready');
 })();

@@ -572,3 +572,43 @@ Các ô chọn khách trên quầy bán/thâu, đặt cọc và lập phiếu c�
 
 ### Thêm SĐT vào hồ sơ trùng CCCD — 21/09/2026
 Popup thêm khách báo trùng SĐT/CCCD kèm tên, CCCD và mã khách. Với CCCD có sẵn và SĐT mới, nút Thêm số điện thoại cho khách này nạp đúng CustID và toàn bộ hồ sơ, giữ Phone chính, điền SĐT 2 hoặc 3 còn trống. Người dùng kiểm tra rồi Lưu bằng UPDATE chuẩn. Đủ ba số hoặc số mới thuộc người khác: từ chối. Guard có chữ ký và kiểm tra trong khóa bảo vệ các số cũ; không gộp khách hay sửa liên hệ của phiếu cũ. Dùng cùng popup/service cho KHBL và KHCD.
+
+### Xác nhận thanh lý theo đợt — 08/10/2026
+- Bảng xác nhận là danh sách dùng chung toàn hệ thống. Quét chính xác mã biên nhận thêm phiếu đang cầm vào trạng thái `PENDING`; bỏ một dòng hoặc Clear chỉ xóa các dòng chờ Duyệt. Các phiếu đã Duyệt vẫn được giữ để xem và không trùng với danh sách chờ thông báo thanh lý.
+- Duyệt ghi một batch tổng hợp mỗi ngày trong `cd_liquidation_batches` và từng phiếu trong `cd_liquidation_items`; trạng thái/số dư được ghi vào `cd_loans` + `cd_loan_logs` như operation 6. Gốc/lãi tính theo quy tắc thanh lý hiện có, nhưng chưa có dòng `cd_payments`, nên Duyệt không tạo doanh thu.
+- Sau khi có giá trị thu hồi thực tế, nhập số tiền trên dòng phiếu. Mặc định ghi tiền mặt vào `cd_payments` đúng ngày nhập; phiên operation 6 chuyển ngày ghi nhận sang ngày đó để báo cáo dòng tiền không cộng vào ngày Duyệt. Chỉ ghi nhận một lần; cần đối soát trước khi sửa số tiền đã ghi.
+- Hoàn tác chỉ trong ngày xác nhận, trước khi ghi số tiền thực tế và khi chưa có giao dịch sau. Hoàn tác khôi phục trạng thái/số dư trước phiên, xóa phiên operation 6, đưa dòng về `PENDING` và điều chỉnh log tổng hợp ngày. Không cho hoàn tác sau khi khoản tiền đã vào doanh thu.
+- Schema additive trong `live_schema.upgrade_liquidation`; triển khai có backup bằng `scripts/migrate_liquidation.py`.
+
+
+### Quy tắc chọn gửi SMS — 11/10/2026
+
+- Phiếu hoãn/tắt vẫn hiện trong nhóm mức nhắc, checkbox bị khóa; ngày hoãn là ngày mở lại.
+- Mức nhắc thường mở gửi lại sau đủ 7 ngày từ lần gửi thành công gần nhất trong chu kỳ hiện hành; mỗi lần gửi lại giữ lịch sử và dùng khóa chống trùng riêng.
+- Thông báo thanh lý `nhac4` thành công không gửi lại trong cùng chu kỳ. Tin thanh lý lỗi hiện hướng dẫn nhân viên gọi điện và khóa chọn gửi.
+- Backend kiểm lại trạng thái sổ gửi trước khi lên lịch; popup hoãn/tắt đóng khi click ra ngoài.
+
+
+### Tổng quan vận hành — 11/10/2026
+
+- `/camdo` dùng `overview.dashboard_stats`: hiện trạng toàn sổ tách khỏi phát sinh theo kỳ; chỉ đọc SQL, không gọi cầu nối khách để tải Tổng quan.
+- Tồn bao/gốc chỉ gồm phiếu ACTIVE. Giá trị lúc cầm/hiện tại dùng cùng helper `loan_values` với hai bảng biên nhận/giao dịch; hiện số phiếu đủ giá và số thiếu, không giả định giá thiếu bằng 0.
+- Ngày quá hẹn lấy từ ngày hẹn giao dịch gần nhất (bỏ mở khóa op8); lãi ước tính dùng mốc lãi hiệu lực, tối thiểu 1 ngày/5.000đ và làm tròn cuối lên 1.000đ. Nếu đã chốt lãi tới ngày tương lai, chưa cộng lại lãi cho khoảng đó.
+- Cần thanh lý theo thông báo nhac4 thành công trong chu kỳ hiện hành: số ngày lịch sau gửi >7. Trong 7 ngày là Sắp thanh lý.
+- Dòng tiền lấy cd_payments theo phiên, tách TM/CK. Lãi nghiệp vụ không cộng lãi đối soát của thanh lý op6; thanh lý thực thu và phiếu chưa nhập tiền thực tế hiển thị riêng.
+- Các đường dẫn hiện trạng dùng `bien-nhan?scope=all`, không giới hạn ngày giao dịch; bộ lọc kỳ chỉ tác động dòng tiền và giao dịch.
+- Giao diện dùng riêng `dashboard.css`, giữ stylesheet của báo cáo. Kiểm thử số liệu trong `tests/test_overview.py` bằng DB thử riêng.
+
+## Vận hành khi KK gián đoạn · 22/12/2026
+
+- Ứng dụng chạy tại `D:\PYTHON\KHCD` trên HTTPS cổng 8200. Xem `/health` để phân biệt MySQL KHCD, nguồn đăng nhập KHBL, cầu nối và khả năng đọc `I_CUSTOMER`, `T_EMPLOYEE`. Giá vàng tiếp tục đọc `khj_bl.gold_prices.buy`. Sổ chính và duy nhất cho tiền cầm là MySQL.
+- Khi đang mở trang có đăng nhập, KHCD kiểm tra kết nối mỗi 30 giây. Dịch vụ làm mới danh sách nhân viên đang hoạt động mỗi 4 phút và dữ liệu hiển thị khách đang cầm mỗi 30 phút khi có người dùng đủ quyền. Hồ sơ dự phòng chỉ đọc. Không đồng bộ ngược lên KK, không tự ghép CustID qua SĐT. Giữ thông tin đã lưu trên biên nhận gốc.
+- Dữ liệu khách dự phòng đi từ `KK.I_CUSTOMER` sang `khj_cd.cd_kk_cache` theo đúng `CustID`. Phần bổ sung giấy tờ dùng dữ liệu KK đã xác nhận ghi, chỉ cho phiếu đang cầm, chưa khóa, còn trống cả CCCD và CMND. Kiểm tra mã trong hồ sơ gốc và liên hệ trên phiếu, số điện thoại phải thuộc khách đã xác định. SĐT không dùng để tìm hoặc đổi mã khách. Giữ nguyên `customer_snapshot`, mã kiểm tra chuyển đổi, giấy in gốc và lịch sử tiền.
+- Khi KK gián đoạn, quầy xem số giấy tờ dự phòng cùng tên trên KK, tên gốc và thời điểm đồng bộ. Nếu tên khác nhau, phải xác minh đúng người trên giấy tờ và biên nhận trước khi xác nhận. Dữ liệu bổ sung hết hiệu lực sau tối đa 24 giờ, hoặc sớm hơn theo `KK_OFFLINE_HOURS`. Kỳ đồng bộ thành công tiếp theo sẽ bỏ số nếu KK xóa, khóa khách, thiếu liên kết hoặc số không còn hợp lệ. Phiếu thiếu ở cả hai nguồn vẫn có thể gia hạn, trả bớt, báo mất theo các điều kiện cũ. Muốn cầm thêm, chuộc, thanh lý từng phiếu khi mất KK thì cần bổ sung giấy tờ tại KK và đồng bộ trước.
+- Phiên sử dụng giấy tờ dự phòng lưu thời điểm đồng bộ và mã đối chiếu trong `kk_fallback`. Xem cảnh báo khi tên hoặc số thay đổi sau kết nối lại tại `/camdo/doi-soat-kk`. Không chép số giấy tờ bổ sung vào nhật ký giao dịch.
+- Nếu chỉ KK gián đoạn, quầy có thể tra biên nhận và xử lý phiếu sẵn có với danh sách nhân viên lưu ở `cd_kk_cache`. Thời hạn nhân viên do `KK_OFFLINE_HOURS` quy định, mặc định 24 giờ. Hết hạn thì dừng chốt phiên cần nhân viên. Vẫn kiểm tra tài khoản, quyền KHBL và khóa báo mất. Dừng lập phiếu mới và thêm/sửa khách cho đến khi xác minh được với KK.
+- Gia hạn, trả bớt và báo mất giữ quy trình hiện hành. Cầm thêm, chuộc và thanh lý từng phiếu cần hồ sơ gốc khớp CustID, tên, điện thoại, CCCD 12 số hoặc CMND 9 số và nhân viên xác nhận đã đối chiếu giấy tờ. Báo mất vẫn yêu cầu ảnh. Nếu không liên lạc được máy MySQL hoặc nguồn đăng nhập, dừng ghi và kiểm tra kết nối nội bộ.
+- Mỗi phiên dự phòng lưu thời điểm, người thực hiện, EmpID, nguồn dữ liệu trong `cd_loan_logs` và `terms_json.kk_fallback`. Khi KK hoạt động trở lại, mở trang có quyền khách hàng để dịch vụ soát mã nhân viên, mã khách và các tin nhắc liên quan. Xem kết quả tại `/camdo/doi-soat-kk`. Mục cần kiểm tra phản ánh lần đối chiếu sau gián đoạn. Không tự phát lại giao dịch hoặc gửi lại tin. Nếu chưa rõ kết quả lưu, kiểm tra lịch sử trước khi giao tiền hay tài sản.
+- Thanh lý hàng loạt chỉ nhận phiếu còn gốc, chưa khóa, đã quá ngày hẹn và đã gửi thông báo cuối đúng kỳ **trên 7 ngày**. Kiểm tra cả sổ gửi KHBL. Duyệt và Clear kiểm lại toàn bộ danh sách đã xem. Phải tải lại nếu danh sách hoặc phiếu thay đổi. Phiếu bị chặn cần bỏ khỏi hàng chờ và kiểm tra lại. Hoàn tác trong ngày khi chưa nhập thực thu, không dùng Xóa 5 phút. Gốc và lãi đối soát tách khỏi doanh thu. Chỉ hạch toán thực thu khi nhập tiền.
+- Ngày hẹn lấy từ phiên mới nhất trừ Mở khóa. Hẹn 7 ngày gồm hôm nay đến hết ngày thứ 7. Lãi ước tính làm tròn theo từng phiếu giống chuộc. Trước mốc đã thu lãi, báo mất giữ nguyên mốc, chuộc và thanh lý không thu thêm lãi ngày đã đóng, không tự hoàn số đã thu. Các khoản cộng, trừ, lãi chuyển tiếp và quy tắc làm tròn tiền vẫn áp dụng.
+- Cấu trúc bổ sung gồm `cd_liquidation_queue.scan_version` và `cd_kk_cache`. Sao lưu trước khi nâng cấp. Dùng `khcd.live_schema.upgrade_continuity(conn)` sau khi đã có bảng thanh lý. Cầu nối `KHBL/apps/pos/customer_bridge.py` có đường kiểm tra cục bộ `/health/kk`. Khởi động theo `RESET_KHCD.bat /reset` và kiểm tra `https://localhost:8200/health`.

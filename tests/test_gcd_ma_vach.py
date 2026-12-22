@@ -304,7 +304,7 @@ TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 def _ctx_gia(sku=MA_THAT):
     """Đúng hình dạng live_loans.receipt_context() ở phần gcd_print cần — không hơn."""
     return {'loan': {'sku': sku, 'original_principal': 15000000, 'principal_balance': 15000000,
-                     'opened_at': '2026-09-01 08:00:00', 'due_at': '2026-10-01 08:00:00',
+                     'opened_at': '2026-09-01 08:00:00', 'interest_from': '2026-09-01 08:00:00', 'due_at': '2026-10-01 08:00:00',
                      'monthly_rate': 3.0, 'safe': '1', 'employee_name': 'Nhân viên QA',
                      'note': '', 'receipt_lost': 0, 'loan_state': 'ACTIVE', 'phone': '0900000001'},
             'customer': {'name': 'Nguyễn Văn Khách', 'addr': 'Khóm 4, Năm Căn', 'cccd': '079100000001',

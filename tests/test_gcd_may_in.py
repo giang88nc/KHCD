@@ -355,7 +355,7 @@ def _ctx_gia():
     from decimal import Decimal
     return {"loan": {"sku": "KH2260900000001", "original_principal": Decimal("5000000"),
                      "principal_balance": Decimal("5000000"), "opened_at": date(2026, 9, 1),
-                     "due_at": date(2026, 10, 1), "monthly_rate": Decimal("3"), "safe": 1,
+                     "interest_from": date(2026, 9, 1), "due_at": date(2026, 10, 1), "monthly_rate": Decimal("3"), "safe": 1,
                      "note": "", "employee_name": "Nguyện", "loan_state": "ACTIVE",
                      "receipt_lost": 0, "phone": ""},
             "customer": {"name": "Nguyễn Văn A", "addr": "Cần Thơ", "phone": "0900000000", "cccd": ""},

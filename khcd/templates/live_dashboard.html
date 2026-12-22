@@ -1,49 +1,35 @@
 {% extends 'base.html' %}{% from '_parts.html' import range_filter with context %}
-{% block page_assets %}<link rel="stylesheet" href="{{ url_for('static',filename='overview.css') }}?v=20260918a">{% endblock %}
-{% block content %}
-{% set s = ov %}
-<div class="page-heading ov-head"><div><div class="eyebrow">KIM HẠNH 2 · CẦM ĐỒ</div><h1>Tổng quan</h1><p>Sổ SQL mới (cd_loans) · {{ s.a.n|num }} phiếu đang cầm · số liệu tính đến hôm nay {{ today|datevn }}.</p></div>
-<div class="ov-tools">{{ range_filter(start,end,'web.dashboard') }}<a class="btn btn-small" href="?period=month">Tháng này</a><a class="btn btn-primary" href="{{ url_for('web.pawn_new') }}">Cầm mới</a></div></div>
-
-<div class="ov-kpis">
- <article class="ov-kpi is-main"><span>Dư gốc đang cầm</span><b>{{ s.a.goc|vnd }} đ</b><small>{{ s.a.n|num }} phiếu · {{ s.tu|length }} tủ</small></article>
- <article class="ov-kpi {{ 'is-bad' if s.a.qua_han }}"><span>Quá hạn</span><b>{{ s.a.qua_han|num }} phiếu</b><small>{{ s.a.qua_han_goc|vnd }} đ · {{ s.a.qh3 }} phiếu > {{ s.nguong.qua_han_thanh_ly }} ngày</small></article>
- <article class="ov-kpi {{ 'is-warn' if s.a.sap_han }}"><span>Đến hạn ≤ {{ s.nguong.sap_han_ngay }} ngày</span><b>{{ s.a.sap_han|num }} phiếu</b><small>{{ s.a.sap_han_goc|vnd }} đ</small></article>
- <article class="ov-kpi"><span>Giá trị vàng đang giữ</span><b>{% if s.co_gia %}{{ s.tong_gt|vnd }} đ{% else %}—{% endif %}</b><small>{% if s.ltv is not none %}LTV {{ '%.0f'|format(s.ltv*100) }}% · giá KHBL {{ s.gia_ngay }}{% else %}chưa có giá vàng{% endif %}</small></article>
- <article class="ov-kpi"><span>Kỳ {{ start|datevn }} → {{ end|datevn }}</span><b>{{ s.ky_data.totals.interest|vnd }} đ lãi</b><small>thu {{ s.ky_data.totals.received|vnd }} · chi {{ s.ky_data.totals.paid|vnd }} · {{ s.ky_data.total }} phiên</small></article>
- <article class="ov-kpi"><span>Lãi tháng này</span><b>{{ s.thang.lai|vnd }} đ</b><small>tháng trước {{ s.thang_truoc.lai|vnd }} đ · {{ s.thang.n }} phiên</small></article>
+{% block page_assets %}<link rel="stylesheet" href="{{ url_for('static',filename='dashboard.css') }}?v=20261222c">{% endblock %}
+{% block content %}{% set s=ov %}
+<div class="dbv">
+<header class="dbv-heading"><div><div class="dbv-eyebrow">KIM HẠNH 2 / ĐIỀU HÀNH CẦM ĐỒ</div><h1>Tổng quan</h1><p>Vốn, tài sản và các việc cần xử lý.</p></div><div class="dbv-heading-actions"><span class="dbv-updated"><i></i> Cập nhật {{ s.stamp.strftime('%H:%M · %d/%m/%Y') }}</span><a class="btn btn-primary" href="{{ url_for('web.pawn_new') }}">{{ icon('plus') }} Lập phiếu</a></div></header>
+<section class="dbv-hero" aria-label="Tồn cầm hiện tại"><div class="dbv-capital"><div class="dbv-eyebrow">VỐN ĐANG CẦM</div><strong>{{ s.principal|vnd }} <small>đ</small></strong><span><b>{{ s.active|num }}</b> biên nhận đang cầm <i>·</i> {{ s.safes|selectattr('n')|list|length }} tủ có đồ</span><a href="{{ url_for('loans.listing',state='ACTIVE',scope='all') }}">Xem biên nhận →</a></div><div class="dbv-hero-metrics"><article><span>💫 Giá trị theo giá hiện tại</span><b>{{ s.market|vnd if s.priced else '—' }} <small>đ</small></b><small>{{ s.priced|num }}/{{ s.active|num }} phiếu đủ dữ liệu định giá</small></article><article><span>📌 Giá trị lúc cầm</span><b>{{ s.original|vnd if s.active>s.missing_saved else '—' }} <small>đ</small></b><small>{{ s.active-s.missing_saved }} phiếu có đơn giá đã lưu</small></article><article><span>Lãi ước tính đến hôm nay</span><b>{{ s.interest|vnd }} <small>đ</small></b><small>Lãi đang tích lũy trên gốc còn lại</small></article></div></section>
+{% if s.price_error %}<div class="dbv-notice">{{ icon('info') }} Chưa đọc được giá vàng hiện tại. Giá trị lúc cầm vẫn lấy từ hồ sơ đã lưu.</div>{% endif %}
+<section class="dbv-attention" aria-label="Việc cần xử lý">
+<a class="dbv-task is-red" href="{{ url_for('loans.listing',state='OVERDUE',scope='all') }}"><span>Quá ngày hẹn</span><b>{{ s.actions.overdue|num }}</b><small>biên nhận</small></a>
+<a class="dbv-task is-amber" href="{{ url_for('loans.listing',state='DUE7',scope='all') }}"><span>Hẹn trong 7 ngày</span><b>{{ s.actions.due|num }}</b><small>gồm ngày hôm nay</small></a>
+<a class="dbv-task is-red" href="{{ url_for('loans.listing') }}#can-thanh-ly"><span>Cần thanh lý</span><b>{{ s.actions.eligible|num }}</b><small>đã gửi thông báo > 7 ngày</small></a>
+<a class="dbv-task is-amber" href="{{ url_for('loans.listing') }}#nhac-thanh-ly"><span>Sắp thanh lý</span><b>{{ s.actions.reminding|num }}</b><small>đã gửi thông báo ≤ 7 ngày</small></a>
+<a class="dbv-task" href="{{ url_for('loans.listing',state='LOCKED',scope='all') }}"><span>Khóa báo mất</span><b>{{ s.actions.locked|num }}</b><small>biên nhận cần PassCode</small></a>
+</section>
+<div class="dbv-section-title"><div><span class="dbv-eyebrow">HIỆN TRẠNG TOÀN SỔ</span><h2>Tồn đồ & ngày hẹn</h2></div><span>{{ today|datevn }}</span></div>
+<div class="dbv-grid">
+<section class="dbv-card"><header><h3>Tồn theo tủ</h3><span class="dbv-tag">{{ s.active|num }} bao</span></header><div class="dbv-table-wrap"><table class="dbv-table"><thead><tr><th>Tủ đồ</th><th class="right">Bao</th><th class="right">Tiền gốc</th><th class="right">Lãi ước tính</th></tr></thead><tbody>{% for t in s.safes %}<tr><td><b>{{ t.label }}</b></td><td class="right">{{ t.n|num }}</td><td class="right">{{ t.principal|vnd }}</td><td class="right dbv-interest">{{ t.interest|vnd }}</td></tr>{% endfor %}</tbody><tfoot><tr><td>Tổng</td><td class="right">{{ s.active|num }}</td><td class="right">{{ s.principal|vnd }}</td><td class="right">{{ s.interest|vnd }}</td></tr></tfoot></table></div><footer class="dbv-card-foot"><span>{% if s.ltv is not none %}Gốc / giá trị hiện tại <b>{{ '%.1f'|format(s.ltv) }}%</b>{% else %}Chưa đủ dữ liệu tỷ lệ gốc / tài sản{% endif %}</span><span title="Chỉ xét phiếu có đủ giá từng món">{{ s.actions.risky }} phiếu vượt mức cầm 70%</span></footer></section>
+<section class="dbv-card"><header><h3>Phân bổ theo ngày hẹn</h3><span class="dbv-tag">Số phiếu · tiền gốc</span></header><div class="dbv-bands">{% for b in s.bands %}<div class="dbv-band is-{{ b.key }}"><div><span><i></i>{{ b.label }}</span><b>{{ b.n|num }} <small>phiếu</small></b><strong>{{ b.principal|vnd }} đ</strong></div><meter min="0" max="100" value="{{ b.pct }}" aria-label="Tỷ trọng gốc {{ b.label }}">{{ b.pct }}%</meter></div>{% endfor %}</div></section>
 </div>
-
-{% if s.canh_bao %}<section class="panel ov-panel"><h2>Cảnh báo & đề xuất <small>{{ s.canh_bao|length }} mục · tự sinh từ số liệu</small></h2>
-<ul class="ov-alerts">{% for c in s.canh_bao %}<li class="is-{{ c.muc }}"><b>{{ c.tieu_de }}</b><span>{{ c.de_xuat }}</span></li>{% endfor %}</ul></section>{% endif %}
-{% if s.nhan_dinh %}<section class="panel ov-panel"><h2>Nhận định</h2><ul class="ov-notes">{% for n in s.nhan_dinh %}<li>{{ n|safe }}</li>{% endfor %}</ul></section>{% endif %}
-
-<div class="ov-grid3">
- <section class="panel ov-panel"><h2>Tuổi nợ <small>theo ngày hẹn chuộc</small></h2>
-  <table class="ov-table"><thead><tr><th>Nhóm</th><th class="right">Phiếu</th><th class="right">Dư gốc</th><th class="right">%</th></tr></thead><tbody>
-  {% for t in s.tuoi_no %}<tr class="is-{{ t.mau }}"><td>{{ t.nhan }}</td><td class="right">{{ t.n|num }}</td><td class="right">{{ t.goc|vnd }}</td><td class="right">{{ '%.0f'|format(t.pct) }}%</td></tr>{% endfor %}
-  </tbody></table></section>
- <section class="panel ov-panel"><h2>Tài sản đang giữ <small>{{ s.vang|sum(attribute='mon') }} món · giá thu vào KHBL</small></h2>
-  <table class="ov-table"><thead><tr><th>Loại</th><th class="right">Món</th><th class="right">TL vàng</th><th class="right">Giá trị</th></tr></thead><tbody>
-  {% for v in s.vang %}<tr><td>{{ v.nhan }}</td><td class="right">{{ v.mon|num }}</td><td class="right">{{ v.tl|rate }}</td><td class="right">{{ v.gia_tri|vnd if v.gia_tri is not none else '—' }}</td></tr>{% endfor %}
-  </tbody>{% if s.co_gia %}<tfoot><tr><td>Tổng có giá</td><td></td><td></td><td class="right">{{ s.tong_gt|vnd }}</td></tr></tfoot>{% endif %}</table></section>
- <section class="panel ov-panel"><h2>Hoạt động trong kỳ <small>{{ start|datevn }} → {{ end|datevn }}</small></h2>
-  <table class="ov-table"><thead><tr><th>Nghiệp vụ</th><th class="right">Phiên</th><th class="right">Gốc</th><th class="right">Lãi</th></tr></thead><tbody>
-  {% for h in s.hoat_dong %}<tr class="{{ 'is-zero' if not h.n }}"><td><a href="{{ url_for('giaodich.listing',d1=s.ky.d1,d2=s.ky.d2,kind=h.kind) }}">{{ h.nhan }}</a></td><td class="right">{{ h.n }}</td><td class="right">{{ h.tien|vnd }}</td><td class="right">{{ h.lai|vnd }}</td></tr>{% endfor %}
-  </tbody></table>
-  <p class="ov-foot">Theo tủ: {% for t in s.tu %}<b>Tủ {{ t.tu }}</b> {{ t.n }} phiếu · {{ t.goc|vnd }} ({{ '%.0f'|format(t.pct) }}%){% if not loop.last %} · {% endif %}{% endfor %}</p></section>
+<div class="dbv-section-title dbv-period"><div><span class="dbv-eyebrow">PHÁT SINH TRONG KỲ</span><h2>Dòng tiền & giao dịch</h2></div><div class="dbv-period-tools">{{ range_filter(start,end,'web.dashboard') }}<a class="btn btn-small {{ 'dbv-selected' if start==today and end==today }}" href="{{ url_for('web.dashboard',period='day') }}">Hôm nay</a><a class="btn btn-small" href="{{ url_for('web.dashboard',period='month') }}">Tháng này</a></div></div>
+<div class="dbv-flow">
+<article class="is-in"><span>Tiệm thu</span><b>{{ s.flow.received|vnd }} <small>đ</small></b><small>TM {{ s.flow.cash_in|vnd }} · CK {{ s.flow.bank_in|vnd }}</small></article>
+<article class="is-out"><span>Tiệm chi</span><b>{{ s.flow.paid|vnd }} <small>đ</small></b><small>TM {{ s.flow.cash_out|vnd }} · CK {{ s.flow.bank_out|vnd }}</small></article>
+<article><span>Thu − chi</span><b class="{{ 'dbv-negative' if s.flow.net<0 }}">{{ s.flow.net|vnd }} <small>đ</small></b><small>{{ s.flow.count|num }} phiên · {{ start|datevn }} → {{ end|datevn }}</small></article>
+<article class="is-interest"><span>Lãi nghiệp vụ</span><b>{{ s.flow.interest|vnd }} <small>đ</small></b><small>Tháng này {{ s.monthly.interest|vnd }} đ</small></article>
 </div>
-
-<div class="ov-grid2">
- <section class="panel ov-panel"><h2>Sắp đến hạn <small>{{ s.nguong.sap_han_ngay }} ngày tới · gọi khách</small></h2>
-  {% if s.sap_han %}<table class="ov-table"><thead><tr><th>Biên nhận</th><th>Khách</th><th class="right">Dư gốc</th><th>Hẹn</th><th></th></tr></thead><tbody>
-  {% for r in s.sap_han %}<tr><td class="code">{{ r.sku }}</td><td>{{ r.customer_name or 'Chưa có tên' }}<small>{{ r.customer_phone or r.phone or '' }}</small></td><td class="right">{{ r.goc|vnd }}</td><td>{{ r.due_at|datevn }}</td><td class="right"><a class="btn btn-small" href="{{ url_for('loans.listing',q=r.sku) }}#xem={{ r.id }}">XEM</a></td></tr>{% endfor %}
-  </tbody></table>{% else %}<p class="muted">Không có phiếu nào đến hạn trong {{ s.nguong.sap_han_ngay }} ngày tới.</p>{% endif %}
-  <p class="ov-foot"><a href="{{ url_for('loans.listing',state='ACTIVE',d1=s.ky.d1,d2=s.ky.d2) }}">Xem toàn bộ phiếu đang cầm →</a></p></section>
- <section class="panel ov-panel"><h2>Quá hạn lâu nhất <small>> {{ s.nguong.qua_han_thanh_ly }} ngày · xét thanh lý</small></h2>
-  {% if s.qua_han %}<table class="ov-table"><thead><tr><th>Biên nhận</th><th>Khách</th><th class="right">Dư gốc</th><th class="right">Quá</th><th></th></tr></thead><tbody>
-  {% for r in s.qua_han %}<tr class="is-bad"><td class="code">{{ r.sku }}</td><td>{{ r.customer_name or 'Chưa có tên' }}<small>{{ r.customer_phone or r.phone or '' }}</small></td><td class="right">{{ r.goc|vnd }}</td><td class="right">{{ r.qua }} ngày</td><td class="right"><a class="btn btn-small" href="{{ url_for('loans.listing',q=r.sku) }}#xem={{ r.id }}">XEM</a></td></tr>{% endfor %}
-  </tbody></table>{% else %}<p class="muted">Không có phiếu quá hạn trên {{ s.nguong.qua_han_thanh_ly }} ngày.</p>{% endif %}
-  <p class="ov-foot"><a href="{{ url_for('loans.listing',state='OVERDUE',d1=s.d366,d2=s.ky.d2) }}">Xem toàn bộ phiếu quá hạn →</a>{% if s.ltv_cao %} · LTV cao: {% for g in s.ltv_cao %}<a href="{{ url_for('loans.listing',q=g.sku) }}#xem={{ g.id }}">{{ g.sku }} ({{ '%.0f'|format(g.ltv*100) }}%)</a>{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}</p></section>
+<section class="dbv-liquidation-strip"><div><span class="dbv-strip-icon">◇</span><span>Thanh lý thực thu <b>{{ s.flow.liquidation|vnd }} đ</b></span></div><div><span>Chờ ghi tiền thực tế <b>{{ s.pending.n|num }} phiếu</b></span><small>Gốc {{ s.pending.principal|vnd }} · lãi đối soát {{ s.pending.interest|vnd }}</small></div><a href="{{ url_for('loans.listing') }}#thanh-ly">{{ s.pending.queue|num }} phiếu chờ duyệt →</a></section>
+<div class="dbv-operations">{% for op in s.flow.operations %}<a href="{{ url_for('giaodich.listing',d1=s.d1,d2=s.d2,kind=op.id) }}" class="{{ 'is-empty' if not op.n }}"><span>{{ op.label }}</span><b>{{ op.n|num }}</b><small>phiên</small></a>{% endfor %}</div>
+<div class="dbv-grid dbv-bottom">
+<section class="dbv-card"><header><h3>{{ 'Ưu tiên thanh lý' if s.focus_eligible else 'Phiếu quá hẹn lâu nhất' }}</h3><a href="{{ url_for('loans.listing')~'#can-thanh-ly' if s.focus_eligible else url_for('loans.listing',state='OVERDUE',scope='all') }}" class="dbv-text-link">Xem danh sách →</a></header><div class="dbv-table-wrap"><table class="dbv-table"><thead><tr><th>Biên nhận · khách</th><th class="right">Tiền gốc</th><th class="right">Quá hẹn</th></tr></thead><tbody>{% for r in s.focus %}<tr><td><a class="dbv-code" href="{{ url_for('loans.listing',q=r.sku) }}#xem={{ r.id }}">{{ r.sku }}</a><small>{{ r.customer_name }}</small></td><td class="right">{{ r.principal_balance|vnd }}</td><td class="right"><span class="dbv-late">{{ r.overdue }} ngày</span></td></tr>{% else %}<tr><td colspan="3" class="dbv-empty">Không có phiếu quá hẹn cần theo dõi.</td></tr>{% endfor %}</tbody></table></div></section>
+<section class="dbv-card"><header><h3>Giao dịch gần nhất</h3><a class="dbv-text-link" href="{{ url_for('giaodich.listing',d1=s.d1,d2=s.d2) }}">{{ s.flow.count|num }} phiên →</a></header><div class="dbv-table-wrap"><table class="dbv-table"><thead><tr><th>Thời điểm · phiếu</th><th>Nghiệp vụ · nhân viên</th><th class="right">Thu / chi ròng</th></tr></thead><tbody>{% for r in s.recent %}<tr><td><a class="dbv-code" href="{{ url_for('loans.listing',q=r.sku) }}#xem={{ r.loan_id }}">{{ r.sku }}</a><small>{{ r.when }}</small></td><td><b>{{ r.operation }}</b><small>{{ r.employee_name or 'Chưa ghi nhận nhân viên' }}</small></td><td class="right {{ 'dbv-negative' if r.net<0 else 'dbv-interest' }}">{{ '+' if r.net>0 }}{{ r.net|vnd }} đ</td></tr>{% else %}<tr><td colspan="3" class="dbv-empty">Chưa có giao dịch trong kỳ đã chọn.</td></tr>{% endfor %}</tbody></table></div></section>
+</div>
+<footer class="dbv-foot"><span>Tồn đồ tính tại thời điểm tải trang · dòng tiền theo kỳ đã chọn.</span><span>{% if s.unpriced %}{{ s.unpriced }} phiếu thiếu giá hiện tại · {% endif %}{% if s.actions.unlinked %}{{ s.actions.unlinked }} phiếu chưa nối KK · {% endif %}Giá thâu KHBL{% for price in s.price_dates %} · {{ price.name }} {{ price.day|datevn }}{% endfor %}</span></footer>
 </div>
 {% endblock %}

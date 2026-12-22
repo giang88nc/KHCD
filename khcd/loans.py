@@ -19,7 +19,7 @@ def get(loan_id):
     if not loan:abort(404)
     return loan
 
-STATE_FILTERS=[('all','Tất cả'),('ACTIVE','Đang cầm'),('OVERDUE','Quá hạn'),('REDEEMED','Đã chuộc'),('LIQUIDATED','Đã thanh lý'),('CANCELLED','Đã hủy')]
+STATE_FILTERS=[('all','Tất cả'),('ACTIVE','Đang cầm'),('OVERDUE','Quá hạn'),('DUE7','Hẹn trong 7 ngày'),('LOCKED','Khóa báo mất'),('REDEEMED','Đã chuộc'),('LIQUIDATED','Đã thanh lý'),('CANCELLED','Đã hủy')]
 PAGE_SIZE=30
 
 def stamp(value):
@@ -50,6 +50,7 @@ def search_ids(q):
 
 @bp.get('')
 def listing():
+    all_dates=request.args.get('scope')=='all'
     q=request.args.get('q','').strip()[:100];state=request.args.get('state','all');page=max(1,request.args.get('page',1,type=int) or 1)
     if state not in dict(STATE_FILTERS):state='all'
     d1=parse_date(request.args.get('d1') or today(),'Từ ngày');d2=parse_date(request.args.get('d2') or today(),'Đến ngày')
@@ -60,7 +61,7 @@ def listing():
         # Nhóm log theo phiếu: mốc giao dịch gần nhất (sắp xếp) + có giao dịch trong khoảng ngày (lọc).
         source=(' FROM cd_loans l LEFT JOIN (SELECT loan_id,MAX(happened_at) last_at,MAX(id) last_id,COUNT(*) log_count,'
                 'SUM(happened_at>=%s AND happened_at<%s) in_range FROM cd_loan_logs GROUP BY loan_id) g ON g.loan_id=l.id'
-                ' LEFT JOIN cd_loan_logs lg ON lg.id=g.last_id WHERE 1=1')
+                ' LEFT JOIN cd_loan_logs lg ON lg.id=g.last_id LEFT JOIN cd_loan_logs dueinfo ON dueinfo.id=(SELECT MAX(ll.id) FROM cd_loan_logs ll WHERE ll.loan_id=l.id AND ll.operation_id<>8) WHERE 1=1')
         params=[d1,d2+timedelta(days=1)]
         if q:
             # Tìm theo mã/SĐT/tên bỏ qua khoảng ngày: người dùng đã chỉ đích danh phiếu.
@@ -68,19 +69,28 @@ def listing():
             source+=(" AND (l.sku LIKE %s OR l.phone LIKE %s OR l.cust_id LIKE %s OR JSON_UNQUOTE(JSON_EXTRACT(l.customer_snapshot,'$.name')) LIKE %s"
                      +(' OR l.cust_id IN ('+','.join(['%s']*len(ids))+')' if ids else '')+')')
             params+=['%'+q+'%']*4+ids
-        else:
+        elif not all_dates:
             source+=' AND (g.in_range>0 OR (g.loan_id IS NULL AND l.opened_at>=%s AND l.opened_at<%s))';params+=[d1,d2+timedelta(days=1)]
-        if state=='OVERDUE':source+=" AND l.loan_state='ACTIVE' AND l.due_at<%s";params.append(today())
+        if state=='OVERDUE':
+            source+=" AND l.loan_state='ACTIVE' AND COALESCE(dueinfo.due_at,l.due_at)<%s"
+            params.append(today())
+        elif state=='DUE7':
+            source+=" AND l.loan_state='ACTIVE' AND COALESCE(dueinfo.due_at,l.due_at)>=%s AND COALESCE(dueinfo.due_at,l.due_at)<%s"
+            params.extend([today(),today()+timedelta(days=8)])
+        elif state=='LOCKED':
+            source+=" AND l.loan_state='ACTIVE' AND l.receipt_lost=1 AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.terms_json,'$.lost_unlocked')),'false') NOT IN ('true','1')"
         elif state!='all':source+=' AND l.loan_state=%s';params.append(state)
         summary=db.one("SELECT COUNT(*) n,COALESCE(SUM(l.principal_balance),0) principal,COALESCE(SUM(l.loan_state='ACTIVE'),0) active,"
-                       "COALESCE(SUM(l.loan_state='ACTIVE' AND l.due_at<%s),0) overdue"+source,[today()]+params)
+                       "COALESCE(SUM(l.loan_state='ACTIVE' AND COALESCE(dueinfo.due_at,l.due_at)<%s),0) overdue"+source,[today()]+params)
         total=int(summary['n'])
-        rows=db.all('SELECT l.id,l.sku,l.phone,l.cust_id,l.loan_state,l.principal_balance,l.monthly_rate,l.opened_at,l.due_at,l.receipt_lost,'
+        rows=db.all('SELECT l.id,l.sku,l.phone,l.cust_id,l.loan_state,l.principal_balance,l.monthly_rate,l.opened_at,COALESCE(dueinfo.due_at,l.due_at) due_at,l.receipt_lost,'
                     'l.employee_name,l.safe,l.customer_snapshot,l.legacy_pawn_id,g.last_at,g.last_id,COALESCE(g.log_count,0) log_count,'
                     'lg.operation_id last_op,lg.principal_change last_change,lg.interest last_interest,'
                     '(SELECT COUNT(*) FROM cd_loan_items i WHERE i.loan_id=l.id) item_count,'
                     '(SELECT i.description FROM cd_loan_items i WHERE i.loan_id=l.id ORDER BY i.line_no LIMIT 1) first_item'
                     +source+' ORDER BY COALESCE(g.last_at,l.opened_at) DESC,l.id DESC LIMIT %s OFFSET %s',params+[PAGE_SIZE,(page-1)*PAGE_SIZE])
+        from .loan_values import hydrate
+        hydrate(rows)
         for r in rows:decorate(r)
         if live.enabled() and rows:
             names={r['id']:r['customer_name'] for r in rows}
@@ -88,8 +98,28 @@ def listing():
             live.master.hydrate(rows)
             for r in rows:r['customer_name']=r.get('customer_name') or names[r['id']]
     filters=dict(q=q,state=state,d1=str(d1),d2=str(d2))
+    if all_dates:filters['scope']='all'
+    lost_count=db.one("SELECT COUNT(*) n FROM cd_loans WHERE loan_state='ACTIVE' AND receipt_lost=1")['n'] if available else 0
     return render_template('loans.html',title='Biên nhận',rows=rows,total=total,page=page,pages=max(1,(total+PAGE_SIZE-1)//PAGE_SIZE),
-                           summary=summary,filters=filters,state_filters=STATE_FILTERS,available=available,is_today=(d1==d2==today()))
+                           summary=summary,filters=filters,state_filters=STATE_FILTERS,available=available,lost_count=lost_count,is_today=(d1==d2==today()),today_value=str(today()))
+
+@bp.get('/bao-mat')
+def lost_list():
+    if not C.ready():abort(503)
+    rows=db.all("""SELECT p.id,p.sku,p.phone,p.cust_id,p.customer_snapshot,p.safe,p.principal_balance,p.receipt_lost,p.terms_json,
+      last_report.happened_at reported_at
+      FROM cd_loans p LEFT JOIN (SELECT loan_id,MAX(id) id FROM cd_loan_logs WHERE operation_id=7 GROUP BY loan_id) lost ON lost.loan_id=p.id
+      LEFT JOIN cd_loan_logs last_report ON last_report.id=lost.id
+      WHERE p.loan_state='ACTIVE' AND p.receipt_lost=1
+      ORDER BY COALESCE(last_report.happened_at,p.opened_at) DESC,p.id DESC""")
+    for row in rows:
+        row['customer_name']=decoded(row['customer_snapshot'],{}).get('name','') if isinstance(decoded(row['customer_snapshot'],{}),dict) else ''
+        row['pmv_cust_id']=row['cust_id'];row['locked']=live.lost_locked(row)
+    if rows and live.master.enabled():
+        try:live.master.hydrate(rows)
+        except BusinessError:pass
+    return render_template('_lost_loans_list.html',rows=rows,locked=sum(r['locked'] for r in rows),principal=sum((r['principal_balance'] for r in rows),Decimal(0)))
+
 
 def context(loan_id):
     """Dữ liệu chi tiết một biên nhận — dùng chung trang đối soát và popup XEM."""
@@ -98,6 +128,7 @@ def context(loan_id):
     customer_live=False
     if live.enabled() and loan['cust_id']:
         try:customer=live.master.get(loan['cust_id'])['customer'];customer_live=True
+        except live.master.Unavailable:customer=live.master.continuity.supplement(loan,customer)
         except BusinessError:pass
     items=db.all('SELECT * FROM cd_loan_items WHERE loan_id=%s ORDER BY line_no',(loan_id,))
     logs=db.all('SELECT l.*,s.name operation_name FROM cd_loan_logs l LEFT JOIN pawn_status s ON s.id=l.operation_id WHERE loan_id=%s ORDER BY l.id',(loan_id,))

@@ -628,7 +628,8 @@ def test_dong_tien_theo_dau_khong_con_nhan(monkeypatch):
             if 'cd_loan_logs' in sql:
                 return {'id': 1, 'operation_id': 1, 'happened_at': dtm(2026, 9, 15, 14, 35),
                         'interest_from': dtm(2026, 9, 14), 'due_at': dtm(2026, 10, 14),
-                        'days': 1, 'interest': 11000, 'principal_change': -7000000}
+                        'days': 1, 'interest': 11000, 'principal_change': -7000000,
+                        'principal_before': 32000000, 'principal_after': 25000000}
             return {'thu': thu, 'chi': chi}
         return mot
     monkeypatch.setattr(db, 'one', gia(1500000, 0))

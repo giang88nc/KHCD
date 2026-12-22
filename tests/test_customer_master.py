@@ -24,7 +24,7 @@ def master_app(app,monkeypatch):
 
 def test_master_entry_uses_opaque_id_and_stable_link(master_app,client):
     app,row=master_app
-    result=client.get('/camdo/khach-hang');assert result.status_code==200 and 'Khách KK' in result.text
+    result=client.get('/camdo/khach-hang?activity=all');assert result.status_code==200 and 'Khách KK' in result.text
     assert client.get('/camdo/lap-phieu/khach-hang?q=0900000002').json['customers'][0]['id']=='CU_TEST_1'
     data=dict(csrf_token='token',request_key=secrets.token_hex(16),customer_id='CU_TEST_1',gold1='99',wgg1='2',whh1='0',mota1='Nhẫn thử',value='10000000',daily_rate='0.1',date1=str(today()),term='30')
     response=client.post('/camdo/lap-phieu',data=data);assert response.status_code==302

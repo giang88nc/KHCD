@@ -21,7 +21,7 @@
 </div>
 <div class="lm-grid">
  <section class="lm-card">
-  <h3>Khách hàng <small>{{ 'KK · đọc trực tiếp' if customer_live else 'bản lưu trên phiếu' }}</small></h3>
+  <h3>Khách hàng <small>{% if customer_live %}KK · đọc trực tiếp{% elif customer.get('kk_identity') %}Giấy tờ dự phòng KK · {{ customer.kk_identity.name }}{% else %}bản lưu trên phiếu{% endif %}</small></h3>
   <dl>
    <div><dt>Họ tên</dt><dd>{{ customer.get('name') or 'Chưa có' }}</dd></div>
    <div><dt>SĐT</dt><dd>{{ customer.get('phone') or loan.phone or 'Chưa có' }}</dd></div>
@@ -42,7 +42,7 @@
  {% if logs %}<div class="lm-scroll"><table class="lm-table lm-logs"><thead><tr><th>Thời gian</th><th>Nghiệp vụ</th><th class="right">Gốc trước</th><th class="right">Biến động</th><th class="right">Gốc sau</th><th class="right">Lãi</th><th class="right">Tiền mặt</th><th class="right">Chuyển khoản</th><th>Người thao tác</th></tr></thead><tbody>
  {% for l in logs|reverse %}<tr class="op-{{ l.operation_id }}">
   <td>{{ l.when }}<small>{{ 'Nguồn #'~l.legacy_log_id if l.legacy_log_id else 'Phiên #'~l.id }}{% if l.days %} · {{ l.days }} ngày{% endif %}</small></td>
-  <td><b>{{ l.operation_label }}</b>{% if l.reverses_log_id %}<small>Đảo phiên #{{ l.reverses_log_id }}</small>{% endif %}{% if l.lost_photo_url %}<small><a href="{{ l.lost_photo_url }}" target="_blank" rel="noopener">Cam kết báo mất</a></small>{% endif %}</td>
+  <td><b>{{ l.operation_label }}</b><small>{{ l.employee_name or "Chưa ghi nhận nhân viên" }}</small>{% if l.reverses_log_id %}<small>Đảo phiên #{{ l.reverses_log_id }}</small>{% endif %}{% if l.lost_photo_url %}<small><a href="{{ l.lost_photo_url }}" target="_blank" rel="noopener">Cam kết báo mất</a></small>{% endif %}</td>
   <td class="right">{{ l.principal_before|vnd }}</td>
   <td class="right {{ 'is-plus' if l.principal_change>0 else 'is-minus' if l.principal_change<0 }}">{{ '+' if l.principal_change>0 }}{{ l.principal_change|vnd }}</td>
   <td class="right money">{{ l.principal_after|vnd }}</td>

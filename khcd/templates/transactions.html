@@ -1,5 +1,5 @@
 {% extends 'base.html' %}{% from '_parts.html' import empty with context %}
-{% block page_assets %}<link rel="stylesheet" href="{{ url_for('static',filename='loan-list.css') }}?v=20260917b"><script defer src="{{ url_for('static',filename='loan-list.js') }}?v=20260917a"></script>{% endblock %}
+{% block page_assets %}<link rel="stylesheet" href="{{ url_for('static',filename='loan-list.css') }}?v=20261011-values"><script defer src="{{ url_for('static',filename='loan-list.js') }}?v=20260917a"></script>{% endblock %}
 {% block content %}
 <div class="page-heading"><div><div class="eyebrow">SỔ GIAO DỊCH</div><h1>Giao dịch</h1><p>Mọi phiên cầm · gia hạn · trả bớt · chuộc · thanh lý trên sổ SQL mới, mới nhất xếp trên.</p></div><div class="ll-actions"><a class="btn" href="{{ url_for('web.reports',start=filters.d1,end=filters.d2) }}">Thống kê</a><a class="btn btn-primary" href="{{ url_for('web.pawn_new') }}">{{ icon('plus') }} Lập phiếu cầm</a></div></div>
 {% if not available %}<div class="notice">{{ icon('info') }} Chưa bật vận hành SQL mới (CD_LIVE) hoặc chưa đủ bảng cd_loans — sổ giao dịch chưa có dữ liệu để đọc.</div>{% endif %}
@@ -21,12 +21,13 @@
  <div class="gd-chips">{% for key,label,n in chips %}<a class="gd-chip {{ 'is-on' if filters.kind==key }} {{ 'is-zero' if not n }}" href="{{ url_for('giaodich.listing',d1=filters.d1,d2=filters.d2,q=filters.q,kind=key if filters.kind!=key else '') }}">{{ label }}<b>{{ n }}</b></a>{% endfor %}</div>
  {% if data.rows %}
  <div class="table-wrap"><table class="ll-table gd-table">
-  <thead><tr><th>Thời gian</th><th>Biên nhận · Khách</th><th>Nghiệp vụ</th><th class="right">Gốc biến động</th><th class="right">Lãi</th><th class="right">Tiền mặt</th><th class="right">Chuyển khoản</th><th class="right">Ròng</th><th>Người xử lý</th><th class="right"></th></tr></thead>
+  <thead><tr><th>Thời gian</th><th>Biên nhận · Khách</th><th>Nghiệp vụ</th><th class="right">Giá trị</th><th class="right">Gốc biến động</th><th class="right">Lãi</th><th class="right">Tiền mặt</th><th class="right">Chuyển khoản</th><th class="right">Ròng</th><th>Người xử lý</th><th class="right"></th></tr></thead>
   <tbody>{% for r in data.rows %}
   <tr data-loan="{{ r.id }}" class="{{ r.op_class }}">
    <td class="gd-when">{{ r.when }}<small>{{ 'Nguồn #'~r.legacy_log_id if r.legacy_log_id else 'Phiên #'~r.id }}{% if r.days %} · {{ r.days }} ngày{% endif %}</small></td>
    <td><button type="button" class="code ll-code" data-view="{{ url_for('giaodich.modal',log_id=r.id) }}">{{ r.sku }}</button><small>{{ r.customer_name or r.phone or 'Chưa có tên' }}{% if r.customer_phone %} · {{ r.customer_phone }}{% elif r.phone and r.customer_name %} · {{ r.phone }}{% endif %}</small></td>
-   <td><span class="gd-op {{ r.op_class }}">{{ r.operation }}</span>{% if r.reverses_log_id %}<small>Đảo phiên #{{ r.reverses_log_id }}</small>{% endif %}</td>
+   <td><span class="gd-op {{ r.op_class }}">{{ r.operation }}</span><small>{{ r.employee_name or 'Chưa ghi nhận nhân viên' }}</small>{% if r.reverses_log_id %}<small>Đảo phiên #{{ r.reverses_log_id }}</small>{% endif %}</td>
+   {% include '_loan_value_cell.html' %}
    <td class="right {{ 'is-plus' if r.principal_change>0 else 'is-minus' if r.principal_change<0 }}">{{ '+' if r.principal_change>0 }}{{ r.principal_change|vnd }}</td>
    <td class="right">{{ r.interest|vnd }}</td>
    <td class="right">{{ r.cash|vnd }}</td>

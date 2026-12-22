@@ -2,7 +2,15 @@
 .sm-tools{display:flex;gap:6px}
 .sm-cols{display:grid;grid-template-columns:1.15fr 1fr;gap:6px;align-items:start}
 .sm-panel{padding:6px}
+/* The reminder queue can contain hundreds of rows. Defer painting off-screen
+   rows so opening/scrolling the SMS workspace stays responsive without
+   changing the form or bulk-selection behavior. */
+.sm-scroll tbody tr{content-visibility:auto;contain-intrinsic-size:auto 44px}
 .sm-head{display:flex;justify-content:space-between;align-items:center;gap:6px;margin:4px 0}
+.sm-selection-tools{display:flex;align-items:center;gap:8px}.sm-selection-tools form{margin:0}
+.sm-excel{display:inline-flex;align-items:center;gap:5px;color:#187c45;border-color:#b8dfc8;background:#f3fbf6}
+.sm-excel:hover:not(:disabled){background:#e1f4e8;border-color:#65b784}.sm-excel:disabled{opacity:.45}
+.sm-excel-icon{display:inline-grid;place-items:center;width:17px;height:17px;border-radius:3px;background:#16834a;color:white;font-size:10px;font-weight:800;line-height:1}
 .sm-head h2{margin:0;font-size:12px;letter-spacing:.7px;text-transform:uppercase;color:var(--ruby);display:flex;align-items:baseline;gap:6px}
 .sm-head h2 small{font-size:10px;letter-spacing:0;text-transform:none;color:var(--muted);font-weight:400}
 .sm-all{font-size:10px;color:var(--muted);display:flex;align-items:center;gap:4px;margin:0}
@@ -15,7 +23,7 @@
 .sm-search{flex:1;position:relative;margin:0}
 .sm-search .icon{position:absolute;left:8px;top:50%;transform:translateY(-50%);width:14px;height:14px;color:#a88b90}
 .sm-search input{padding-left:26px;height:30px;font-size:11px}
-.sm-row select{height:30px;font-size:11px;width:auto}
+.sm-row select{font-size:11px;width:auto}
 .sm-row .btn{height:30px}
 .sm-scroll{max-height:60vh;overflow:auto;border:1px solid var(--line);border-radius:6px}
 .sm-table{width:100%;min-width:0;border-collapse:collapse;font-size:11px}
@@ -23,7 +31,10 @@
 .sm-table td{padding:4px 6px;border-bottom:1px solid #f3e9e7;vertical-align:middle}
 .sm-table small{display:block;font-size:10px;color:var(--muted)}
 .sm-table .right{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.sm-table tr.is-off td{opacity:.55}
+.sm-table tr.is-off td:not(:last-child){opacity:.55}
+.sm-table tr.is-off td:last-child{opacity:1}
+.sm-scroll tbody tr:has(.sm-mute[open]){content-visibility:visible;contain:none}
+.sm-table td:has(.sm-mute[open]){position:relative;z-index:10;opacity:1}
 .sm-table tr.is-bad td:nth-child(2){box-shadow:inset 3px 0 0 var(--red)}
 .sm-table input[type=checkbox]{width:15px;height:15px;margin:0}
 .sm-tag{display:inline-block;padding:2px 7px;border-radius:5px;font-size:10px;font-weight:700;white-space:nowrap;background:#f1f4f1;color:#6b7a70}
@@ -31,7 +42,7 @@
 .sm-act{display:grid;grid-template-columns:1fr 1fr;gap:6px;align-items:end;padding:6px 0 0}
 .sm-act label{display:flex;flex-direction:column;gap:3px;margin:0;font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
 .sm-act label.sm-wide{grid-column:1/-1}
-.sm-act input,.sm-act select{height:30px;font-size:11px}
+.sm-act input,.sm-act select{font-size:11px}
 .sm-act .btn{height:34px;grid-column:1/-1;margin:0}
 .sm-tabs{display:flex;gap:4px}
 .sm-tabs a{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border:1px solid #e6d2d3;border-radius:999px;font-size:10px;font-weight:600;color:#86535a}
@@ -57,7 +68,8 @@
 .sm-mute{position:relative;display:inline-block}
 .sm-mute summary{list-style:none;cursor:pointer;font-size:13px;padding:0 4px}
 .sm-mute summary::-webkit-details-marker{display:none}
-.sm-mute[open] form{position:absolute;right:0;top:22px;z-index:5;width:250px;padding:6px;border:1px solid #e5c7b5;border-radius:8px;background:#fffdfa;box-shadow:0 8px 24px #35101e33;display:grid;gap:4px;text-align:left}
+.sm-mute:not([open]) > form{display:none!important}
+.sm-mute[open] form{position:absolute;right:0;top:22px;z-index:20;width:250px;padding:8px;border:1px solid #bd8790;border-radius:8px;background:#fffdfa;color:var(--ink);opacity:1;box-shadow:0 8px 24px #35101e55;display:grid;gap:4px;text-align:left}
 .sm-mute label{display:flex;flex-direction:column;gap:2px;margin:0;font-size:9px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted)}
 .sm-mute input{height:28px;font-size:11px}
 .sm-mute p{margin:0;font-size:11px}
@@ -79,7 +91,7 @@ form.sm-act{margin:0}
 .sm-bar{display:flex;flex-wrap:wrap;align-items:flex-end;gap:6px;padding:4px 0;margin:0;font-size:10px;color:var(--muted)}
 .sm-bar label{display:flex;flex-direction:column;gap:2px;margin:0;text-transform:uppercase;letter-spacing:.5px;font-size:9px}
 .sm-bar label.sm-all{flex-direction:row;align-items:center;gap:4px;text-transform:none;font-size:10px;padding-bottom:6px}
-.sm-bar select,.sm-bar input[type=datetime-local]{height:28px;font-size:11px;width:auto}
+.sm-bar select,.sm-bar input[type=datetime-local]{font-size:11px;width:auto}
 .sm-bar .btn{height:28px;margin:0}
 .sm-bar-act{border-top:1px dashed var(--line);border-bottom:1px solid var(--line);padding:4px 0 6px;margin-bottom:4px}
 .sm-picked{padding-bottom:7px}.sm-picked b{color:var(--ruby);font-size:12px}

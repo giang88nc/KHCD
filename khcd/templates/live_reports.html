@@ -1,1 +1,57 @@
-{% extends 'base.html' %}{% from '_parts.html' import range_filter,pagination with context %}{% block content %}<div class="page-heading"><h1>Thống kê phiên giao dịch</h1></div><div class="period-toolbar">{{ range_filter(start,end,'web.reports') }}</div><form method="get" class="inline-filter"><input type="hidden" name="start" value="{{ start }}"><input type="hidden" name="end" value="{{ end }}"><input name="q" value="{{ data.q }}" placeholder="Mã phiếu / SĐT / CCCD / tên"><select name="kind"><option value="">Tất cả nghiệp vụ</option>{% for id,name in ops.items() %}<option value="{{ id }}" {{ 'selected' if request.args.get('kind')==id|string }}>{{ name }}</option>{% endfor %}</select><button class="btn">Lọc</button></form><div class="report-metrics"><div>Thu <strong>{{ data.totals.received|vnd }} đ</strong></div><div>Chi <strong>{{ data.totals.paid|vnd }} đ</strong></div><div>Lãi thu ròng <strong>{{ data.totals.interest|vnd }} đ</strong></div></div>{% include '_live_transactions.html' %}{{ pagination(data.page,data.pages,data.total,'web.reports',{'start':start,'end':end,'q':data.q,'kind':request.args.get('kind','')}) }}<p class="field-note">Dòng tiền dương: thu; âm: chi. Phiên hủy có dòng đảo, giữ nguyên nhật ký. Lãi thu ròng đã trừ lãi hoàn lại.</p>{% endblock %}
+{% extends 'base.html' %}{% from '_parts.html' import range_filter,pagination with context %}
+{% block page_assets %}<link rel="stylesheet" href="{{ url_for('static',filename='overview.css') }}?v=20260924"><link rel="stylesheet" href="{{ url_for('static',filename='reports.css') }}?v=20260924b"><script defer src="{{ url_for('static',filename='reports.js') }}?v=20260924"></script>{% endblock %}
+{% block content %}{% set s=report %}
+<div class="page-heading ov-head"><div><div class="eyebrow">BÁO CÁO VẬN HÀNH · CẦM ĐỒ</div><h1>Thống kê cầm đồ</h1><p>Tồn tủ, dư gốc, lãi dự tính, dòng tiền và các phiếu cần xử lý · số liệu sổ mới đến {{ today|datevn }}.</p></div><div class="ov-tools">{{ range_filter(start,end,'web.reports') }}<a class="btn btn-small" href="?period=month">Tháng này</a><a class="btn" href="?period=day">Hôm nay</a></div></div>
+
+<div class="rp-kpis">
+ <article class="rp-kpi is-main"><span>Đồ cầm đang giữ</span><b>{{ s.a.n|num }} bao</b><small>{{ s.tu|length }} tủ đang có đồ</small></article>
+ <article class="rp-kpi"><span>Dư gốc đang cầm</span><b>{{ s.a.goc|vnd }} đ</b><small>Tiền vốn còn nằm trên phiếu</small></article>
+ <article class="rp-kpi is-gold"><span>Lãi ước tính đến hôm nay</span><b>{{ s.lai_hien_tai|vnd }} đ</b><small>Theo gốc × lãi suất × ngày / 30</small></article>
+ <article class="rp-kpi {{ 'is-danger' if s.a.qua_han }}"><span>Quá ngày hẹn</span><b>{{ s.a.qua_han|num }} phiếu</b><small>{{ s.a.qua_han_goc|vnd }} đ dư gốc</small></article>
+ <button type="button" class="rp-kpi rp-kpi-button {{ 'is-danger' if s.thanh_ly.n }}" data-open-report-dialog="rp-liquidation-dialog"><span>Cần thanh lý</span><b>{{ s.thanh_ly.n|num }} phiếu</b><small>Đã báo trên 7 ngày · {{ s.thanh_ly.goc|vnd }} đ</small></button>
+ <button type="button" class="rp-kpi rp-list-button" data-open-report-dialog="rp-transactions-dialog"><span>Danh sách</span><b aria-hidden="true">☷</b><small>{{ data.total|num }} phiên trong kỳ</small></button>
+</div>
+
+<div class="rp-grid">
+ <section class="panel rp-panel"><div class="rp-title"><div><h2>Tồn đồ theo tủ</h2><p>Số bao · dư gốc · lãi đang tích lũy</p></div></div>
+  <table class="ov-table rp-table"><thead><tr><th>Tủ đồ</th><th class="right">Số bao</th><th class="right">Dư gốc</th><th class="right">Lãi ước tính</th><th class="right">Tỷ trọng</th></tr></thead><tbody>{% for t in s.tu %}<tr><td><b>{{ {'1':'Tủ 18K','2':'Tủ 24K','3':'Tủ đồ lớn'}.get(t.tu,'Tủ '~t.tu) }}</b></td><td class="right">{{ t.n|num }}</td><td class="right">{{ t.goc|vnd }}</td><td class="right is-interest">{{ t.lai|vnd }}</td><td class="right">{{ '%.1f'|format(t.pct) }}%</td></tr>{% else %}<tr><td colspan="5">Chưa có đồ đang cầm trong tủ.</td></tr>{% endfor %}</tbody><tfoot><tr><td>Tổng</td><td class="right">{{ s.a.n|num }}</td><td class="right">{{ s.a.goc|vnd }}</td><td class="right">{{ s.lai_hien_tai|vnd }}</td><td class="right">100%</td></tr></tfoot></table>
+ </section>
+ <section class="panel rp-panel"><div class="rp-title"><div><h2>Mức quá hạn theo quy định</h2><p>Tính từ ngày hẹn của phiên gần nhất</p></div></div>
+  <table class="ov-table rp-table"><thead><tr><th>Mức xử lý</th><th>Khoảng ngày</th><th class="right">Phiếu</th><th class="right">Dư gốc</th><th class="right">Lãi ước tính</th></tr></thead><tbody>{% for m in s.muc_qua_han %}<tr class="{{ 'is-warn' if m.n }}"><td><b>{{ m.nhan }}</b></td><td>{% if m.den is none %}≥ {{ m.tu }}{% else %}{{ m.tu }}–{{ m.den }}{% endif %} ngày</td><td class="right">{{ m.n|num }}</td><td class="right">{{ m.goc|vnd }}</td><td class="right">{{ m.lai|vnd }}</td></tr>{% endfor %}</tbody></table>
+ </section>
+</div>
+
+<section class="panel rp-panel"><div class="rp-title"><div><h2>Dòng tiền trong kỳ</h2><p>{{ start|datevn }} → {{ end|datevn }} · {{ s.ky_data.total|num }} phiên giao dịch</p></div></div>
+ <div class="rp-cashflow">
+  <div class="is-in"><span>Tiệm thu</span><b>{{ s.ky_data.totals.received|vnd }} đ</b><small>TM {{ s.ky_data.totals.cash_in|vnd }} · CK {{ s.ky_data.totals.bank_in|vnd }}</small></div>
+  <div class="is-out"><span>Tiệm chi</span><b>{{ s.ky_data.totals.paid|vnd }} đ</b><small>TM {{ s.ky_data.totals.cash_out|vnd }} · CK {{ s.ky_data.totals.bank_out|vnd }}</small></div>
+  <div><span>Lãi nghiệp vụ</span><b>{{ s.ky_data.totals.interest|vnd }} đ</b><small>Thanh lý thực thu {{ s.ky_data.totals.liquidation|vnd }} đ</small></div>
+  <div><span>Tiền mặt ròng</span><b>{{ s.ky_data.totals.cash|vnd }} đ</b><small>Thu {{ s.ky_data.totals.cash_in|vnd }} · Chi {{ s.ky_data.totals.cash_out|vnd }}</small></div>
+  <div><span>Chuyển khoản ròng</span><b>{{ s.ky_data.totals.bank|vnd }} đ</b><small>Thu {{ s.ky_data.totals.bank_in|vnd }} · Chi {{ s.ky_data.totals.bank_out|vnd }}</small></div>
+ </div>
+</section>
+
+<section class="panel rp-panel"><div class="rp-title"><div><h2>Cơ cấu nghiệp vụ</h2><p>Phát sinh trong kỳ báo cáo</p></div></div><div class="rp-ops">{% for h in s.hoat_dong %}<a class="{{ 'is-zero' if not h.n }}" href="{{ url_for('giaodich.listing',d1=s.ky.d1,d2=s.ky.d2,kind=h.kind) }}"><span>{{ h.nhan }}</span><b>{{ h.n|num }} phiên</b><small>Gốc {{ h.tien|vnd }} · Lãi {{ h.lai|vnd }}</small></a>{% endfor %}</div></section>
+
+<div class="rp-grid">
+ <section class="panel rp-panel"><div class="rp-title"><div><h2>Nhân viên tiếp nhận × nghiệp vụ</h2><p>Số lượt trong kỳ {{ start|datevn }} → {{ end|datevn }} · chỉ đếm lượt</p></div></div>
+ {% if ma_tran.nv %}<div class="table-wrap"><table class="ov-table rp-table rp-matrix"><thead><tr><th>Nhân viên</th>{% for k,label in ma_tran.ops %}<th class="right">{{ label }}</th>{% endfor %}<th class="right">Tổng</th></tr></thead><tbody>{% for r in ma_tran.nv %}<tr><td><b>{{ r.ten }}</b></td>{% for k,label in ma_tran.ops %}<td class="right {{ 'is-zero' if not r.dem[k] }}">{{ r.dem[k] or '·' }}</td>{% endfor %}<td class="right"><b>{{ r.tong|num }}</b></td></tr>{% endfor %}</tbody><tfoot><tr><td>Tổng</td>{% for k,label in ma_tran.ops %}<td class="right">{{ ma_tran.cot[k]|num }}</td>{% endfor %}<td class="right">{{ ma_tran.tong|num }}</td></tr></tfoot></table></div>{% else %}<p class="rp-empty">Chưa có giao dịch nào trong kỳ.</p>{% endif %}
+ </section>
+ <section class="panel rp-panel"><div class="rp-title"><div><h2>Tổng lượt theo nhân viên</h2><p>Cùng số liệu cột Tổng, xếp từ nhiều đến ít</p></div></div>
+ {% set ds = ma_tran.nv %}{% if ds %}{% set n = ds|length %}{% set W = 560 %}{% set H = 200 %}{% set L = 34 %}{% set R = 14 %}{% set T = 14 %}{% set B = 54 %}{% set maxv = ([ds|map(attribute='tong')|max, 1]|max) %}{% set step = (W-L-R)/([n-1,1]|max) %}{% set ns = namespace(pts=[]) %}
+ <svg class="rp-chart" viewBox="0 0 {{ W }} {{ H }}" role="img" aria-label="Tổng lượt theo nhân viên">
+  {% for g in range(0,5) %}{% set y = T + (H-T-B)*g/4 %}<line x1="{{ L }}" y1="{{ '%.1f'|format(y) }}" x2="{{ W-R }}" y2="{{ '%.1f'|format(y) }}" stroke="#eddfe0" stroke-width="1"/><text x="{{ L-6 }}" y="{{ '%.1f'|format(y+3) }}" text-anchor="end" font-size="9" fill="#8e767a">{{ (maxv*(4-g)/4)|round|int }}</text>{% endfor %}
+  {% for r in ds %}{% set x = L + step*loop.index0 %}{% set y = T + (H-T-B)*(1 - r.tong/maxv) %}{% set _ = ns.pts.append('%.1f,%.1f'|format(x,y)) %}{% endfor %}
+  <polyline points="{{ ns.pts|join(' ') }}" fill="none" stroke="#972f41" stroke-width="2" stroke-linejoin="round"/>
+  {% for r in ds %}{% set x = L + step*loop.index0 %}{% set y = T + (H-T-B)*(1 - r.tong/maxv) %}<circle cx="{{ '%.1f'|format(x) }}" cy="{{ '%.1f'|format(y) }}" r="3.2" fill="#fff" stroke="#972f41" stroke-width="2"><title>{{ r.ten }}: {{ r.tong }} lượt</title></circle><text x="{{ '%.1f'|format(x) }}" y="{{ '%.1f'|format(y-7) }}" text-anchor="middle" font-size="9" font-weight="700" fill="#48131e">{{ r.tong }}</text><text transform="translate({{ '%.1f'|format(x) }},{{ H-B+10 }}) rotate(-35)" text-anchor="end" font-size="9" fill="#5a474c">{{ r.ten[:18] }}</text>{% endfor %}
+ </svg>{% else %}<p class="rp-empty">Chưa có giao dịch nào trong kỳ.</p>{% endif %}
+ </section>
+</div>
+
+<dialog id="rp-liquidation-dialog" class="rp-report-dialog"><div class="rp-dialog-head"><div><h2>Danh sách cần xem xét thanh lý</h2><p>Đã gửi thông báo thanh lý đúng kỳ trên 7 ngày · cần đối chiếu hồ sơ</p></div><strong>{{ s.thanh_ly.n|num }} phiếu</strong><button type="button" class="rp-dialog-close" data-report-close aria-label="Đóng">×</button></div>
+ {% if s.can_thanh_ly %}<div class="table-wrap"><table class="ov-table"><thead><tr><th>Biên nhận</th><th>Khách hàng</th><th class="right">Dư gốc</th><th class="right">Lãi dự tính</th><th class="right">Quá hẹn</th><th>Ngày hẹn</th><th></th></tr></thead><tbody>{% for r in s.can_thanh_ly %}<tr class="is-bad"><td class="code">{{ r.sku }}</td><td>{{ r.customer_name or 'Chưa có tên' }}<small>{{ r.phone }}</small></td><td class="right">{{ r.goc|vnd }}</td><td class="right">{{ r.lai|vnd }}</td><td class="right"><b>{{ r.days }}</b></td><td>{{ r.due_at|datevn }}</td><td class="right"><a class="btn btn-small" href="{{ url_for('web.pawn_new',receipt=r.sku) }}">MỞ</a></td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="rp-empty">Không có phiếu nào chạm ngưỡng cần thanh lý.</p>{% endif %}
+</dialog>
+
+<dialog id="rp-transactions-dialog" class="rp-report-dialog rp-report-dialog-wide" data-auto-open="{{ 'true' if request.args.get('popup')=='transactions' else 'false' }}"><div class="rp-dialog-head"><div><h2>Chi tiết phiên giao dịch</h2><p>Lọc và đối chiếu các dòng tiền tạo nên báo cáo trong kỳ</p></div><button type="button" class="rp-dialog-close" data-report-close aria-label="Đóng">×</button></div><form method="get" class="inline-filter"><input type="hidden" name="start" value="{{ start }}"><input type="hidden" name="end" value="{{ end }}"><input type="hidden" name="popup" value="transactions"><input name="q" value="{{ data.q }}" placeholder="Mã phiếu / SĐT / CCCD / tên"><select name="kind"><option value="">Tất cả nghiệp vụ</option>{% for id,name in ops.items() %}<option value="{{ id }}" {{ 'selected' if request.args.get('kind')==id|string }}>{{ name }}</option>{% endfor %}</select><button class="btn">Lọc chi tiết</button></form>{% include '_live_transactions.html' %}{{ pagination(data.page,data.pages,data.total,'web.reports',{'start':start,'end':end,'q':data.q,'kind':request.args.get('kind',''),'popup':'transactions'}) }}</dialog>
+<p class="field-note">Lãi ước tính theo số tiền chuộc hôm nay, làm tròn từng phiếu. Tiền thanh lý chỉ ghi vào dòng tiền khi có thực thu.</p>
+{% endblock %}

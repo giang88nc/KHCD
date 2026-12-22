@@ -14,7 +14,10 @@
     opener = button;
     frame = document.createElement('iframe');
     frame.className = 'customer-popup-frame'; frame.title = button.dataset.custId ? 'Sửa khách hàng' : 'Thêm khách hàng';
-    frame.allow = 'camera self';
+    // Permissions Policy keywords must stay quoted. Without the quotes Chrome
+    // treats `self` as an invalid origin and getUserMedia() fails inside this
+    // dynamically-created popup even when the site permission is Allow.
+    frame.allow = "camera 'self'";
     frame.src = '/camdo/khach-hang/popup/frame' + (button.dataset.custId ? '?cust_id=' + encodeURIComponent(button.dataset.custId) : '');
     document.body.appendChild(frame); document.body.classList.add('customer-popup-open');
     document.querySelector('.khcd-shell').inert = true;

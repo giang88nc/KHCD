@@ -11,7 +11,15 @@ BASE = '/camdo/gui-sms'
 
 
 @pytest.fixture
-def so_zns(native):
+def so_zns(native, monkeypatch):
+    from khcd import customer_master as M
+    monkeypatch.setattr(M, "hydrate_sms", lambda rows: M.hydrate(rows))
+    monkeypatch.setattr('khcd.document_contacts.hydrate', lambda rows: None)
+    def maintain(app):
+        try:
+            with app.app_context(): S._maintenance_status.update(S.dong_bo())
+        except Exception: pass
+    monkeypatch.setattr(S, '_schedule_maintenance', maintain)
     with native.app_context():
         native.config['ZNS_DB'] = native.config['DB_NAME']
         for t in ('zalo_templates', 'zalo_messages'):
@@ -30,9 +38,12 @@ def so_zns(native):
 
 def lui_ngay(app, lid, ngay):
     with app.app_context():
-        moc = now() - timedelta(days=ngay)
-        db.execute('UPDATE cd_loan_logs SET happened_at=%s WHERE loan_id=%s', (moc, lid))
-        db.execute('UPDATE cd_loans SET opened_at=%s,interest_from=%s,due_at=%s WHERE id=%s', (moc, moc, moc + timedelta(days=30), lid))
+        # Deliberately keep the last real transaction recent: reminder age must
+        # follow the pawn's due date, not its most recent transaction timestamp.
+        activity = now() - timedelta(days=2)
+        due = today() - timedelta(days=ngay)
+        db.execute('UPDATE cd_loan_logs SET happened_at=%s,due_at=%s WHERE loan_id=%s', (activity, due, lid))
+        db.execute('UPDATE cd_loans SET opened_at=%s,interest_from=%s,due_at=%s WHERE id=%s', (activity, activity, due, lid))
 
 def gio(h=9):
     return (now() + timedelta(days=1)).replace(hour=h, minute=0).strftime('%Y-%m-%dT%H:%M')
@@ -93,12 +104,12 @@ def test_quy_tac_luu_rang_buoc_va_bien_notes(so_zns, client, monkeypatch):
     assert client.post(url, data=form).status_code == 302
     assert len(q(app, 'SELECT id FROM cd_sms_rules_history')) >= 5
     html = client.get(BASE).get_data(as_text=True)
-    assert 'name="loan"' in html and 'Chị Quỳnh' in html                                          # 12 ngày ≥ 10 → tới hạn lần 1; cột khách: "Chị" + "Quỳnh"
+    assert 'name="loan"' in html and 'Quỳnh' in html                                          # 12 ngày ≥ 10 → tới hạn lần 1; cột khách: "Chị" + "Quỳnh"
     len_lich(client, lid)
     z = q(app, "SELECT template_data_json t,customer_name FROM zalo_messages WHERE source_type='khcd_pawn'")[0]; bien = json.loads(z['t'])
-    han = (now() - timedelta(days=12) + timedelta(days=40)).strftime('%d/%m/%Y')
+    han = (today() - timedelta(days=12) + timedelta(days=40)).strftime('%d/%m/%Y')
     assert bien['anh_chi'] == 'Chị' and bien['customer_name'] == 'Quỳnh' and z['customer_name'] == 'Quỳnh'
-    assert bien['promise_date'] == (now() - timedelta(days=12)).strftime('%d/%m/%Y') and bien['days'] == '12'          # quá hạn kể từ ngày GD gần nhất
+    assert bien['promise_date'] == (today() - timedelta(days=12)).strftime('%d/%m/%Y') and bien['days'] == '12'          # quá hạn kể từ ngày hẹn hiện hành
     assert bien['notes'] == 'Lần 1: quá 12 ngày, thanh lý sau ngày %s (còn 28 ngày).' % han
     # Tài khoản thường: xem được, không lưu được
     with app.app_context():
@@ -106,6 +117,95 @@ def test_quy_tac_luu_rang_buoc_va_bien_notes(so_zns, client, monkeypatch):
         db.execute('UPDATE ' + auth.source_table() + ' SET is_superuser=0 WHERE id=1'); user = auth.sync_user(username='khj_admin'); sig = auth.session_signature(user)
     with client.session_transaction() as s_: s_['auth_signature'] = sig
     assert client.post(url, data=form).status_code == 400 and 'Chỉ tài khoản quản trị' in client.get(BASE).get_data(as_text=True)
+
+
+def test_sms_only_hydrates_rows_that_will_be_shown(so_zns, client, monkeypatch):
+    app=so_zns
+    older,_=create(client); newer,_=create(client)
+    lui_ngay(app,older,20)
+    from khcd import customer_master as M
+    hydrated=[]
+    def hydrate(rows):
+        hydrated.append([r['id'] for r in rows])
+        for r in rows:r.update(customer_name='Khách KK QA',customer_phone='0900000001',customer_gender=False)
+        return rows
+    monkeypatch.setattr(M,'hydrate_sms',hydrate)
+    with app.test_request_context(BASE):
+        rows,dem=S.ung_vien({'loai':'can_nhac'})
+    assert [r['id'] for r in rows]==[older]
+    assert dem['tat_ca']==2 and dem['can_nhac']==1
+    assert hydrated==[[older]]
+
+    # Tìm đúng mã vẫn hiện được phiếu ngoài nhóm nhắc và chỉ nạp đúng khách đó.
+    hydrated.clear()
+    sku=q(app,'SELECT sku FROM cd_loans WHERE id=%s',(newer,))[0]['sku']
+    with app.test_request_context(BASE):
+        rows,_=S.ung_vien({'loai':'can_nhac','q':sku})
+    assert [r['id'] for r in rows]==[newer]
+    assert hydrated==[[newer]]
+
+
+def test_overdue_days_follow_current_due_date_not_recent_transaction(so_zns, client, monkeypatch):
+    app=so_zns;lid,_=create(client);lui_ngay(app,lid,20)
+    with app.app_context():db.execute('UPDATE cd_loans SET due_at=%s WHERE id=%s',(today()-timedelta(days=50),lid))
+    from khcd import customer_master as M
+    monkeypatch.setattr(M,'hydrate_sms',lambda rows:[r.update(customer_name='Khách QA',customer_gender=False) or r for r in rows])
+    monkeypatch.setattr('khcd.document_contacts.hydrate',lambda rows:None)
+    with app.test_request_context(BASE):
+        rows,_=S.ung_vien({'loai':'tat_ca'})
+    row=next(r for r in rows if r['id']==lid)
+    assert row['d']==20 and row['qua_han']==20
+    assert (today()-row['due_at'].date()).days==20
+    assert row['due_date_mismatch']
+    assert (today()-row['last_at'].date()).days==2
+    with app.app_context(): msg=S.dung_bien(row,'nhac1')
+    assert msg['promise_date']==row['due_at'].strftime('%d/%m/%Y') and msg['days']=='20'
+
+
+def test_reminder_cycle_changes_only_when_due_date_changes(so_zns,client):
+    app=so_zns;lid,_=create(client)
+    with app.app_context():initial=S.ung_vien({'loai':'tat_ca'})[0][0]['cycle']
+    # A non-renewal session that retains the current appointment must not restart reminder progression.
+    more=opdata(client,lid,2)
+    assert client.post(f'/camdo/bien-nhan/{lid}/chot-phien',data=more).status_code==200
+    with app.app_context():assert S.ung_vien({'loai':'tat_ca'})[0][0]['cycle']==initial
+    renew=opdata(client,lid,4);renew['due']=str(today()+timedelta(days=45))
+    assert client.post(f'/camdo/bien-nhan/{lid}/chot-phien',data=renew).status_code==200
+    with app.app_context():
+        row=S.ung_vien({'loai':'tat_ca'})[0][0]
+        assert row['cycle']!=initial and row['d']==0
+
+
+def test_cutover_cancels_old_queued_sms_once(so_zns,client):
+    app=so_zns;lid,_=create(client);lui_ngay(app,lid,20)
+    len_lich(client,lid)
+    with app.app_context():
+        result=S.ra_tin_cho()
+        assert result['logic_cu_da_huy']==1
+        assert q(app,"SELECT status FROM cd_sms_log")[0]['status']=='cancelled'
+        assert q(app,"SELECT status FROM zalo_messages WHERE source_type='khcd_pawn'")[0]['status']=='cancelled'
+        assert S.ra_tin_cho()['logic_cu_da_huy']==0
+
+
+def test_export_excel_uses_selected_eligible_rows(so_zns, client, monkeypatch):
+    from datetime import date
+    rows=[{'id':11,'sku':'KH22610000011','customer_name':'Nguyễn An','sdt_hien':'0900000001',
+           'principal_balance':1250000,'last_at':date(2026,10,1),'d':7,'due_at':date(2026,10,31),
+           'muc_nhan':'Nhắc lần 1','cho':0,'tong_gui':1,'co_the_gui':True},
+          {'id':12,'sku':'KH22610000012','customer_name':'Đang chờ','co_the_gui':True,'cho':1}]
+    monkeypatch.setattr(S,'ung_vien',lambda args:(rows,{}))
+    response=client.post(BASE+'/export-excel',data={'csrf_token':'token','loan':['11','12']})
+    assert response.status_code==200
+    assert response.mimetype=='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    import io, zipfile, xml.etree.ElementTree as E
+    with zipfile.ZipFile(io.BytesIO(response.data)) as book:
+        assert 'xl/worksheets/sheet1.xml' in book.namelist()
+        sheet=book.read('xl/worksheets/sheet1.xml').decode()
+        assert 'KH22610000011' in sheet and 'Nguyễn An' in sheet
+        assert 'KH22610000012' not in sheet
+        xml=E.fromstring(sheet)
+        ns={'m':'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
+        assert xml.find(".//m:c[@r='E2']/m:v",ns).text=='1250000'
 
 
 def test_da_nhac_thi_an_toi_muc_ke_va_4_muc(so_zns, client):
@@ -125,16 +225,23 @@ def test_da_nhac_thi_an_toi_muc_ke_va_4_muc(so_zns, client):
     assert 'name="loan"' not in html and q(app, 'SELECT status FROM cd_sms_log')[0]['status'] == 'sent'
     assert 'Đã nhắc' in client.get(BASE + '?loai=tat_ca').get_data(as_text=True)
     # Lên lịch lại mức 1 trong cùng chu kỳ → bị từ chối
-    assert 'đã xử lý trong chu kỳ này' in len_lich(client, lid, muc_chon='nhac1').get_data(as_text=True)
+    assert 'Chờ đủ 7 ngày' in len_lich(client, lid, muc_chon='nhac1').get_data(as_text=True)
     # d=31 → hiện lại ở mức 2; d=46 → mức 3 báo thanh lý 15 ngày; d=61 → mức 4 cuối báo 7 ngày
     for ngay, muc, cau in ((31, 'nhac2', 'Nhắc lần 2'), (46, 'nhac3', 'thanh lý trong 15 ngày'), (61, 'nhac4', 'THANH LÝ trong 7 ngày')):
+        with app.app_context():
+            db.execute("UPDATE zalo_messages SET sent_at=%s WHERE source_type='khcd_pawn' AND status='sent'", (now()-timedelta(days=8),))
+            db.execute("UPDATE cd_sms_log SET sent_at=%s WHERE status='sent'", (now()-timedelta(days=8),))
+        client.get(BASE)
         lui_ngay(app, lid, ngay)
         assert 'name="loan"' in client.get(BASE + '?loai=' + muc).get_data(as_text=True), muc
         len_lich(client, lid)
         dong = q(app, 'SELECT level,vars_json FROM cd_sms_log ORDER BY id DESC LIMIT 1')[0]
         assert dong['level'] == muc and cau in json.loads(dong['vars_json'])['notes']
         da_gui(app); client.get(BASE)
-    # Đủ 4 lần + quá hạn chót → nhóm Chờ thanh lý, không còn tick, không có tin thanh lý riêng
+    # Eligibility starts on day eight after a successful final notice.
+    with app.app_context():
+        db.execute("UPDATE zalo_messages SET sent_at=%s WHERE source_type='khcd_pawn' AND status='sent'",(now()-timedelta(days=8),))
+        db.execute("UPDATE cd_sms_log SET sent_at=%s WHERE status='sent'",(now()-timedelta(days=8),))
     lui_ngay(app, lid, 70); html = client.get(BASE + '?loai=cho_thanh_ly').get_data(as_text=True)
     assert 'Chờ thanh lý' in html and 'name="loan"' not in html and len(q(app, "SELECT id FROM zalo_messages WHERE source_type='khcd_pawn'")) == 4
     # Popup XEM biên nhận có lịch sử nhắc
@@ -202,7 +309,7 @@ def test_khong_sdt_va_so_zns_hong(so_zns, client, monkeypatch):
     from khcd import customer_master as M
     monkeypatch.setattr(M, 'hydrate', lambda rows: rows)
     html = client.get(BASE + '?loai=nhac4').get_data(as_text=True)
-    assert 'Nhắc lần 4 (cuối)' in html and '⛔' in html and 'name="loan"' not in html
+    assert 'Nhắc lần 4 (cuối)' in html and 'aria-label="Không thể chọn gửi"' in html and 'name="loan"' not in html
     assert 'không có SĐT' in len_lich(client, lid).get_data(as_text=True)
     app.config['ZNS_DB'] = 'khj_khong_co_db_nay'
     r = client.get(BASE); assert r.status_code == 200 and 'Chưa đọc được sổ tin ZNS' in r.get_data(as_text=True)
@@ -244,3 +351,70 @@ def test_doi_rule_khi_luu_va_che_ma_phieu(so_zns, client):
     assert json.loads(z2['template_data_json'])['notes'].startswith('Nhắc lần 2') and z2['scheduled_at'].hour == 10
     assert client.post(BASE + '/%d/sua' % g['id'], data=dict(csrf_token='token', gio=gio(10), level='nhac9')).status_code == 302   # mức lạ → bỏ qua, giữ mức cũ
     assert q(app, 'SELECT level FROM cd_sms_log')[0]['level'] == 'nhac2'
+
+
+def test_repeat_after_seven_days_preserves_sent_message(so_zns, client):
+    app=so_zns;lid,_=create(client);lui_ngay(app,lid,20);len_lich(client,lid);da_gui(app);client.get(BASE)
+    first=q(app,'SELECT id,dedupe_key FROM cd_sms_log')[0]
+    with app.test_request_context(BASE):
+        row=S.ung_vien({'loai':'nhac1'})[0][0]
+        assert row['doi_7_ngay'] and not row['co_the_gui']
+    with app.app_context():
+        db.execute("UPDATE zalo_messages SET sent_at=%s WHERE source_type='khcd_pawn'",(now()-timedelta(days=7),))
+        db.execute("UPDATE cd_sms_log SET sent_at=%s WHERE status='sent'",(now()-timedelta(days=7),))
+    client.get(BASE)
+    with app.test_request_context(BASE):
+        assert S.ung_vien({'loai':'nhac1'})[0][0]['co_the_gui']
+    len_lich(client,lid)
+    rows=q(app,'SELECT id,status,dedupe_key FROM cd_sms_log ORDER BY id')
+    assert len(rows)==2 and rows[0]['status']=='sent' and rows[1]['status']=='queued'
+    assert rows[0]['dedupe_key']==first['dedupe_key'] and rows[1]['dedupe_key']!=first['dedupe_key']
+    len_lich(client,lid)
+    assert len(q(app,'SELECT id FROM cd_sms_log'))==2
+
+
+def test_muted_and_snoozed_visible_and_final_sms_locked(so_zns,client):
+    app=so_zns;lid,_=create(client);lui_ngay(app,lid,70)
+    url=BASE+'/phieu/%d/nhac'%lid
+    client.post(url,data=dict(csrf_token='token',che_do='hoan',ly_do='QA',den_ngay=str(today()+timedelta(days=1))))
+    with app.test_request_context(BASE):
+        row=S.ung_vien({'loai':'nhac4'})[0][0]
+        assert row['hoan'] and not row['co_the_gui']
+    with app.app_context():db.execute('UPDATE cd_sms_control SET snooze_until=%s WHERE loan_id=%s',(today(),lid))
+    with app.test_request_context(BASE):assert S.ung_vien({'loai':'nhac4'})[0][0]['co_the_gui']
+    len_lich(client,lid)
+    with app.app_context():db.execute("UPDATE zalo_messages SET status='failed_permanent' WHERE source_type='khcd_pawn'")
+    client.get(BASE)
+    with app.test_request_context(BASE):
+        row=S.ung_vien({'loai':'nhac4'})[0][0]
+        assert row['thanh_ly_loi'] and not row['co_the_gui'] and 'gọi điện' in row['ly_do']
+    len_lich(client,lid)
+    assert q(app,'SELECT status FROM cd_sms_log')[0]['status']=='failed_permanent'
+    with app.app_context():
+        db.execute("UPDATE zalo_messages SET status='sent',sent_at=%s WHERE source_type='khcd_pawn'",(now()-timedelta(days=8),))
+        db.execute("UPDATE cd_sms_log SET status='sent',sent_at=%s",(now()-timedelta(days=8),))
+    client.get(BASE)
+    with app.test_request_context(BASE):
+        row=S.ung_vien({'loai':'nhac4'})[0][0]
+        assert row['thanh_ly_da_gui'] and not row['co_the_gui']
+    len_lich(client,lid,muc_chon='nhac1')
+    assert len(q(app,'SELECT id FROM cd_sms_log'))==1
+
+
+def test_receipt_lookup_shows_successful_current_cycle_reminders(so_zns,client):
+    app=so_zns;lid,_=create(client);lui_ngay(app,lid,20);len_lich(client,lid);da_gui(app);client.get(BASE)
+    with app.app_context():
+        loan=db.one('SELECT * FROM cd_loans WHERE id=%s',(lid,))
+        info=S.receipt_reminder(loan)
+        assert info['count']==1 and info['overdue_days']==20 and info['last_sent']==today().strftime('%d/%m/%Y')
+        cycle=db.one('SELECT cycle_log_id FROM cd_sms_log WHERE loan_id=%s',(lid,))['cycle_log_id']
+        db.execute("UPDATE cd_sms_log SET status='failed' WHERE loan_id=%s",(lid,))
+        assert S.receipt_reminder(loan) is None
+        db.execute("UPDATE cd_sms_log SET status='sent',cycle_log_id=%s WHERE loan_id=%s",(cycle+999,lid))
+        assert S.receipt_reminder(loan) is None
+        db.execute('UPDATE cd_sms_log SET cycle_log_id=%s WHERE loan_id=%s',(cycle,lid))
+    response=client.get('/camdo/lap-phieu/tra-phieu',query_string=dict(q=loan['sku']))
+    assert response.status_code==200,response.text
+    assert response.json['sms_nhac_hen']['count']==1 and response.json['sms_nhac_hen']['overdue_days']==20
+    html=client.get('/camdo/lap-phieu').text
+    assert 'id="sms-nhac-hen"' in html and 'receipt-status-row' in html

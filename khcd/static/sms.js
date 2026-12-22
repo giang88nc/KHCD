@@ -2,14 +2,69 @@
 (() => {
   const chon = document.getElementById('sm-chon');
   if (chon) {
-    // Ô tick nằm trong bảng, NGOÀI thẻ form (gắn bằng thuộc tính form="sm-chon") → tìm trên cả trang.
-    const picks = [...document.querySelectorAll('[data-pick]')], all = document.querySelector('[data-all]'), btn = chon.querySelector('[data-submit]'), count = chon.querySelector('[data-count]');
-    const sync = () => { const n = picks.filter(p => p.checked).length; if (count) count.textContent = n; if (btn) btn.disabled = !n; if (all) all.checked = n && n === picks.length; };
-    picks.forEach(p => p.addEventListener('change', sync));
-    if (all) all.addEventListener('change', () => { picks.forEach(p => { p.checked = all.checked; }); sync(); });
-    sync();
-    chon.addEventListener('submit', e => { if (!picks.some(p => p.checked)) e.preventDefault(); });
+    const template = document.getElementById('sm-candidate-rows');
+    const source = template?.content.querySelector('tbody'), pageBody = document.querySelector('[data-sm-page]');
+    const all = document.querySelector('[data-all]'), btn = chon.querySelector('[data-submit]'), count = chon.querySelector('[data-count]');
+    const exportForm = document.getElementById('sm-export'), exportBtn = exportForm?.querySelector('[data-export]');
+    const pages = document.querySelector('[data-sm-pages]'), pageLabel = document.querySelector('[data-sm-page-label]');
+    const PAGE_SIZE = 50, selected = new Set(); let page = 0;
+    const rows = source ? [...source.querySelectorAll('tr')] : [];
+    const eligible = [...source.querySelectorAll('input[data-pick]')].map(input => input.value);
+    const render = () => {
+      if (!pageBody) return;
+      const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE)); page = Math.max(0, Math.min(page, totalPages - 1));
+      const fragment = document.createDocumentFragment();
+      rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).forEach(row => {
+        const copy = row.cloneNode(true), input = copy.querySelector('input[data-pick]');
+        copy.querySelectorAll('details.sm-mute').forEach(popup => popup.removeAttribute('open'));
+        if (input) { input.checked = selected.has(input.value); input.addEventListener('change', () => {
+          input.checked ? selected.add(input.value) : selected.delete(input.value); sync();
+        }); }
+        fragment.append(copy);
+      });
+      pageBody.replaceChildren(fragment);
+      if (pages) pages.hidden = rows.length <= PAGE_SIZE;
+      if (pageLabel) pageLabel.textContent = `Trang ${page + 1}/${totalPages} · ${rows.length} phiếu`;
+      const prev = document.querySelector('[data-sm-prev]'), next = document.querySelector('[data-sm-next]');
+      if (prev) prev.disabled = page === 0; if (next) next.disabled = page >= totalPages - 1;
+      sync();
+    };
+    const sync = () => {
+      if (count) count.textContent = selected.size;
+      if (btn) btn.disabled = !selected.size;
+      if (exportBtn) exportBtn.disabled = !selected.size;
+      if (all) { all.checked = eligible.length > 0 && eligible.every(id => selected.has(id)); all.indeterminate = selected.size > 0 && !all.checked; }
+    };
+    document.querySelector('[data-sm-prev]')?.addEventListener('click', () => { page--; render(); });
+    document.querySelector('[data-sm-next]')?.addEventListener('click', () => { page++; render(); });
+    if (all) all.addEventListener('change', () => { selected.clear(); if (all.checked) eligible.forEach(id => selected.add(id)); render(); });
+    render();
+    chon.addEventListener('submit', e => {
+      if (!selected.size) { e.preventDefault(); return; }
+      chon.querySelectorAll('[data-sm-selected]').forEach(el => el.remove());
+      selected.forEach(id => { const input = document.createElement('input'); input.type='hidden'; input.name='loan'; input.value=id; input.dataset.smSelected='1'; chon.append(input); });
+    });
+    exportForm?.addEventListener('submit', e => {
+      if (!selected.size) { e.preventDefault(); return; }
+      exportForm.querySelectorAll('[data-sm-selected]').forEach(el => el.remove());
+      selected.forEach(id => { const input = document.createElement('input'); input.type='hidden'; input.name='loan'; input.value=id; input.dataset.smSelected='1'; exportForm.append(input); });
+    });
   }
+  document.addEventListener('click', event => {
+    document.querySelectorAll('details.sm-mute[open]').forEach(popup => {
+      if (!popup.contains(event.target)) popup.open = false;
+    });
+  });
+  document.addEventListener('toggle', event => {
+    const current = event.target;
+    if (!current.matches?.('details.sm-mute') || !current.open) return;
+    document.querySelectorAll('details.sm-mute[open]').forEach(popup => {
+      if (popup !== current) popup.open = false;
+    });
+  }, true);
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') document.querySelectorAll('details.sm-mute[open]').forEach(popup => { popup.open = false; });
+  });
   const bulk = document.getElementById('sm-bulk');
   if (bulk) {
     const picks = [...document.querySelectorAll('[data-pick-msg]')], all = document.querySelector('[data-all-msg]'), btns = [...bulk.querySelectorAll('[data-bulk]')], count = bulk.querySelector('[data-bulk-count]');

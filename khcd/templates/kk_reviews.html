@@ -1,0 +1,14 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="page-heading"><div><div class="eyebrow">CẦM ĐỒ</div><h1>Đối soát phiên khi KK gián đoạn</h1>
+<p>Đối chiếu mã nhân viên, mã khách và trạng thái nhắc hẹn khi KK kết nối lại. Giao dịch tiền đã ghi một lần tại quầy.</p></div>
+<a class="btn" href="{{ url_for('web.review_kk') }}">Tải lại</a></div>
+<div class="panel table-wrap"><table><thead><tr><th>Biên nhận</th><th>Phiên</th><th>Thời điểm</th><th>Tiếp nhận</th><th>Tài khoản</th><th>Kiểm tra KK</th></tr></thead><tbody>
+{% for r in rows %}<tr><td><a href="{{ url_for('loans.listing',q=r.sku) }}">{{ r.sku }}</a></td>
+<td>#{{ r.id }} · {{ ops.get(r.operation_id,'') }}</td><td>{{ r.happened_at.strftime('%d/%m/%Y %H:%M') }}</td>
+<td>{{ r.employee_name }}<br><small>{{ r.roster_at if r.roster_at and r.roster_at!='null' else 'Nhân viên trực tuyến' }}</small></td><td>{{ r.actor_legacy }}</td>
+<td>{% if r.state=='pending' %}Chờ đối soát{% elif r.state=='ok' %}Khớp mã{% else %}<strong class="kk-issue">{{ r.issues|join(' · ') }}</strong>{% endif %}
+{% if r.state!='pending' %}<br><small>{{ r.synced_at.strftime('%d/%m/%Y %H:%M') }}</small>{% endif %}</td></tr>
+{% else %}<tr><td colspan="6">Chưa có phiên dùng dữ liệu dự phòng.</td></tr>{% endfor %}
+</tbody></table></div>
+{% endblock %}

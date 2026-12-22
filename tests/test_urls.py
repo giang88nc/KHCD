@@ -62,10 +62,12 @@ def test_open_old_form_post_keeps_body_and_csrf(routing):
     assert all(call['request_key'] == 'do-not-repeat' for call in calls)
 
 
-def test_navigation_builds_new_links(routing):
+@pytest.mark.parametrize('live,archive',[('1','/camdo/phieu-cu'),('0','/camdo/phieu-cam-do')])
+def test_navigation_builds_new_links(routing,live,archive):
     app, client = routing
     app.view_functions['web.dashboard'] = lambda: render_template('base.html')
+    app.config['CD_LIVE']=live
     html = client.get('/camdo').text
-    for path in ('/camdo','/camdo/lap-phieu','/camdo/phieu-cam-do','/camdo/khach-hang','/camdo/thong-ke'):
+    for path in ('/camdo','/camdo/lap-phieu',archive,'/camdo/khach-hang','/camdo/thong-ke'):
         assert 'href="' + path + '"' in html
     assert 'href="/cam-do"' not in html

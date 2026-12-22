@@ -19,7 +19,7 @@ def test_inline_customer_then_create_once(app,client):
         assert db.one('SELECT COUNT(*) n FROM pawn')['n']==1
         assert db.one('SELECT SUM(total) n FROM pawn_log')['n']==-10000000
         assert db.one("SELECT COUNT(*) n FROM khcd_event WHERE kind='customer_create'")['n']==1
-    for path in ['/camdo/lap-phieu','/camdo/lap-phieu']:
+    for path in [f'/camdo/lap-phieu?customer_id={cid}',f'/camdo/lap-phieu?customer_id={cid}&customer_q=QA']:
         page=client.get(path)
         assert page.status_code==200
         assert 'Khách tại quầy' in page.text

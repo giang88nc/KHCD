@@ -169,3 +169,5 @@
 .liquidation-choices span{flex:1;font-size:12px}.liquidation-choices strong{display:block;margin-top:3px;font-size:17px;color:#7c4930}
 #liquidation-items p{font-size:10px;line-height:1.5;margin:4px 0}#liquidation-warning{color:#a12e40;font-size:11px}
 #native-operation-form label[hidden]{display:none}
+
+.receipt-status-row{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}.receipt-status-row #receipt-status{flex:1;min-width:180px;margin:0}.sms-nhac-hen{margin-left:auto;text-align:right;font-size:10px;font-weight:800;color:#b02440;background:#fff0f2;border:1px solid #e7a4b0;border-radius:5px;padding:4px 7px;animation:receipt-reminder-glow 2.4s ease-in-out infinite}.sms-nhac-hen[hidden]{display:none!important}@keyframes receipt-reminder-glow{50%{box-shadow:0 0 0 2px #bc365222}}@media(prefers-reduced-motion:reduce){.sms-nhac-hen{animation:none}}@media(max-width:620px){.sms-nhac-hen{font-size:9px}}

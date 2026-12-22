@@ -3,6 +3,10 @@
   'use strict';
   const $=id=>document.getElementById(id), form=$('pawn-create');
   if(!form)return;
+  function showReminder(info){
+    const notice=$('sms-nhac-hen');if(!notice)return;
+    notice.hidden=!info;notice.textContent=info?`Phiếu đã nhắc hẹn ${info.count} lần ngày ${info.last_sent} - Quá hạn ${info.overdue_days} ngày`:'';
+  }
   const digits=v=>String(v).replace(/\D/g,''), amount=v=>BigInt(digits(v)||'0');
   const serverAmount=v=>BigInt(String(v||'0').split('.')[0]);
   const fmt=v=>new Intl.NumberFormat('vi-VN').format(v), money=v=>fmt(v)+' đ';
@@ -135,8 +139,16 @@
   form.addEventListener('input',e=>{if(!loaded&&!['receipt-query','customer-query'].includes(e.target.id))dirty=true;});form.addEventListener('change',e=>{if(!loaded&&!['receipt-query','customer-query'].includes(e.target.id))dirty=true;});
   function post(type,detail={}){frames.forEach(frame=>frame.contentWindow?.postMessage({source:'khcd-pawn-parent',type,detail},location.origin));}
   function closeResults(){$('customer-results').hidden=true;$('customer-query').setAttribute('aria-expanded','false');$('customer-query').removeAttribute('aria-activedescendant');active=-1;}
+  let kkDown=false;
+  document.addEventListener('khcd:kk',event=>{
+    if(kkDown===event.detail.down)return;
+    kkDown=event.detail.down;
+    syncCustomerActions();
+    if(!loaded&&!busy&&!savedSku)$('save-pawn').disabled=kkDown||initialDisabled.get($('save-pawn'));
+    if($('native-operation-dialog').open&&!busy)nativeChanged();
+  });
   function syncCustomerActions(){
-    const has=!!selected?.id,readonly=$('create-customer').hasAttribute('data-readonly');
+    const has=!!selected?.id,readonly=kkDown||$('create-customer').hasAttribute('data-readonly');
     $('create-customer').hidden=has;$('create-customer').disabled=!!loaded||readonly;
     $('edit-customer').hidden=!has;$('edit-customer').disabled=!has||!!loaded||readonly;
     $('clear-customer').hidden=!has;$('clear-customer').disabled=!!loaded;
@@ -146,7 +158,7 @@
   function clearCustomer(){selected=null;selectVersion++;qrVersion++;$('entry-customer').value='';$('customer-facts').hidden=true;$('edit-customer').disabled=true;delete $('edit-customer').dataset.custId;for(const name of ['bank_name','bank_account','bank_holder'])form.elements.namedItem(name).value='';$('bank-qr-input').value='';post('customer',{id:'',photos:{}});syncCustomerActions();}
   $('clear-customer').addEventListener('click',()=>{if(loaded)return;clearCustomer();$('customer-query').value='';closeResults();$('customer-search-status').textContent='Tìm và chọn khách KK.';$('customer-query').focus();});
   async function get(url){const response=await fetch(url,{headers:{Accept:'application/json'}});const data=await response.json();if(!response.ok||data.error)throw new Error(data.error||'Không đọc được dữ liệu.');return data;}
-  async function choose(id){
+  async function choose(id,phone){
     if(loaded)return;
     const sameCustomer=selected?.id===String(id);
     if(!sameCustomer)clearCustomer();
@@ -154,6 +166,8 @@
     try{const data=await get(form.dataset.search+'?id='+encodeURIComponent(id));if(version!==selectVersion)return;
       const c=data.customer;selected={id:String(c.id),photos:data.photos||{}};$('entry-customer').value=c.id;$('customer-query').value=c.name;
       for(const name of ['name','phone','cccd','addr'])$('customer-'+name).textContent=c[name]||'—';
+      if(phone!==undefined || !sameCustomer)$('document-phone').value=phone??c.phone??'';
+      $('document-phone-options').replaceChildren();for(const value of new Set([c.phone,c.phone2,c.phone3].filter(Boolean))){const option=document.createElement('option');option.value=value;$('document-phone-options').append(option);}
       $('customer-facts').hidden=false;syncCustomerActions();
       $('customer-search-status').textContent='Đã chọn hồ sơ KK · '+c.id;post('customer',selected);dirty=true;
     }catch(e){if(version===selectVersion){if(!sameCustomer)clearCustomer();$('customer-search-status').textContent=e.message;}}
@@ -169,14 +183,14 @@
     $('customer-search-status').textContent='Đang tìm khách…';
     try{const data=await get(form.dataset.search+'?q='+encodeURIComponent(q));if(version!==searchVersion)return;
       results=data.customers||[];const box=$('customer-results');box.replaceChildren();active=-1;
-      results.forEach((c,index)=>{const b=node('button','');b.type='button';b.id='customer-option-'+index;b.setAttribute('role','option');b.setAttribute('aria-selected','false');b.append(node('b',c.name||'Chưa có tên'),node('small',[c.phone,c.cccd,c.id].filter(Boolean).join(' · ')));b.addEventListener('click',()=>choose(c.id));box.append(b);});
+      results.forEach((c,index)=>{const b=node('button','');b.type='button';b.id='customer-option-'+index;b.setAttribute('role','option');b.setAttribute('aria-selected','false');b.append(node('b',c.name||'Chưa có tên'),node('small',[c.selected_phone,c.addr||c.cccd||c.id].filter(Boolean).join(' · ')));b.addEventListener('click',()=>choose(c.id,c.selected_phone));box.append(b);});
       box.hidden=!results.length;$('customer-query').setAttribute('aria-expanded',String(!!results.length));$('customer-search-status').textContent=results.length?'Chọn một hồ sơ trong danh sách.':'Không tìm thấy. Bấm nút + để thêm khách.';
     }catch(e){if(version===searchVersion){closeResults();$('customer-search-status').textContent=e.message;}}
   }
   $('customer-query').addEventListener('input',()=>{clearCustomer();searchVersion++;closeResults();clearTimeout(searchTimer);searchTimer=setTimeout(search,280);});
   $('customer-query').addEventListener('keydown',event=>{
     if(event.key==='Escape'){closeResults();return;}
-    if(event.key==='Enter'){event.preventDefault();clearTimeout(searchTimer);if(active>=0&&!$('customer-results').hidden)choose(results[active].id);else search();return;}
+    if(event.key==='Enter'){event.preventDefault();clearTimeout(searchTimer);if(active>=0&&!$('customer-results').hidden)choose(results[active].id,results[active].selected_phone);else search();return;}
     if(['ArrowDown','ArrowUp'].includes(event.key)&&!$('customer-results').hidden){event.preventDefault();active=(active+(event.key==='ArrowDown'?1:-1)+results.length)%results.length;Array.from($('customer-results').children).forEach((b,i)=>b.setAttribute('aria-selected',String(i===active)));const b=$('customer-option-'+active);$('customer-query').setAttribute('aria-activedescendant',b.id);b.scrollIntoView({block:'nearest'});}
   });
   document.addEventListener('click',e=>{if(!e.target.closest('.customer-lookup'))closeResults();});
@@ -190,11 +204,11 @@
     if(type==='expand'){frame.classList.toggle('is-expanded',!!detail.open);frame.closest('.desk-section,.desk-right').classList.toggle('photo-owner-expanded',!!detail.open);document.body.classList.toggle('pawn-photo-expanded',frames.some(f=>f.classList.contains('is-expanded')));}
     if(type==='file'&&!loaded&&['anh_truoc','anh_sau','anh_sp1','anh_sp2','anh_qr'].includes(detail.name)){
       if(detail.file)photos.set(detail.name,detail.file);else photos.delete(detail.name);if(detail.user)dirty=true;
-      if(detail.name==='anh_qr'){if(!detail.file)qrVersion++;else if(detail.user&&!detail.parsed)readQr('bank','',detail.file);}
+      if(detail.name==='anh_qr'){if(!detail.file)qrVersion++;else if(detail.user&&!detail.parsed)readQr('bank',detail.qrText||'',detail.file);}
     }
     if(type==='scan'&&!loaded&&photos.get('anh_qr'))readQr('bank','',photos.get('anh_qr'));
   });
-  function clearDraft(){loaded=null;savedSku='';lookupVersion++;qrVersion++;searchVersion++;clearTimeout(searchTimer);closeResults();lockForm(false);form.reset();form.elements.request_key.value=crypto.randomUUID();cancelDeadline=0;refreshCancellation();$('loaded-pawn-id').value='';$('receipt-state').textContent='PHIẾU MỚI';$('customer-search-status').textContent='Tìm và chọn khách KK.';$('item-error').textContent='';$('desk-save-status').textContent='Kiểm tra thông tin trước khi lưu phiếu.';$('receipt-status').textContent='';$('receipt-query').value='';rows=[];photos.clear();clearCustomer();$('customer-query').value='';post('reset');resetEditor();render();update(true);error('');dirty=false;}
+  function clearDraft(){showReminder(null);loaded=null;savedSku='';lookupVersion++;qrVersion++;searchVersion++;clearTimeout(searchTimer);closeResults();lockForm(false);form.reset();form.elements.request_key.value=crypto.randomUUID();cancelDeadline=0;refreshCancellation();$('loaded-pawn-id').value='';$('receipt-state').textContent='PHIẾU MỚI';$('customer-search-status').textContent='Tìm và chọn khách KK.';$('item-error').textContent='';$('desk-save-status').textContent='Kiểm tra thông tin trước khi lưu phiếu.';$('receipt-status').textContent='';$('receipt-query').value='';rows=[];photos.clear();clearCustomer();$('customer-query').value='';post('reset');resetEditor();render();update(true);error('');dirty=false;}
   async function confirmClearDraft(){if(!dirty||await KHDialog.confirm({title:'Xóa phiếu đang nhập?',danger:true}))clearDraft();}
   $('clear-draft').addEventListener('click',async()=>{
     if(busy||$('clear-draft').disabled)return;
@@ -206,6 +220,7 @@
   });
   form.addEventListener('submit',async event=>{
     event.preventDefault();if(busy||loaded||savedSku)return;
+    if(kkDown){error('KK gián đoạn. Giữ thông tin đang nhập và chờ kết nối lại.');return;}
     if(!$('entry-customer').value){error('Tìm và chọn hồ sơ khách trước khi lưu.');$('customer-query').focus();return;}
     if(!rows.length){error('Thêm ít nhất một món vàng vào biên nhận.');return;}
     if($('item-desc').value.trim()||$('item-gross').value){error('Món đang nhập chưa được thêm. Bấm THÊM hoặc xóa nội dung món đang nhập.');return;}
@@ -291,15 +306,18 @@
     $('open-lost-papers').disabled=!(on&&loaded?.lost_papers?.length);
     $('unlock-lost').hidden=!loaded?.lost_locked;
     refreshPaymentControls();
+    if(!on&&kkDown)$('save-pawn').disabled=true;
     if(!on){form.querySelectorAll('option[data-loaded]').forEach(o=>o.remove());post('lock',{locked:false});}
   }
   function selectStored(select,value,label){let option=Array.from(select.options).find(o=>o.value===String(value));if(!option){option=new Option(label||value,String(value));option.dataset.loaded='1';select.add(option);}select.value=String(value);}
   function openReceipt(p){
     lookupVersion++;qrVersion++;selectVersion++;searchVersion++;clearTimeout(searchTimer);closeResults();loaded=p;paymentDeadline=performance.now()+(p.checkout?.payment_edit?.remaining_seconds||0)*1000;bankCode=p.checkout?.payment?.bank_code||'';cancelKey=crypto.randomUUID();cancelDeadline=performance.now()+(p.cancellation?.remaining_seconds||0)*1000;dirty=false;photos.clear();rows=p.items;selected={id:p.customer.id,photos:p.photos};
+    showReminder(p.sms_nhac_hen);
     $('loaded-pawn-id').value=p.id;$('receipt-query').value=p.sku;$('receipt-state').textContent=p.status_name;
     $('receipt-status').textContent=p.lost_locked?'KHÓA BÁO MẤT · '+p.sku+' · Cần PassCode mở lại.':'Đang xem '+p.sku+' · Thông tin đã khóa. Chọn nghiệp vụ bên trái.';
     $('item-error').textContent='';$('desk-save-status').textContent='Phiếu đã lưu · chỉ xem và in.';
     $('entry-customer').value=p.customer.id;$('customer-query').value=p.customer.name;
+    $('document-phone').value=p.customer.phone||'';
     for(const key of ['name','phone','cccd','addr'])$('customer-'+key).textContent=p.customer[key]||'—';$('customer-facts').hidden=false;
     $('customer-search-status').textContent=p.customer_error||'';
     selectStored(form.elements.employee_id,p.employee_id||'legacy',p.employee_name);
@@ -311,10 +329,11 @@
     const displayedPayment=p.checkout?.payment||p.payment;
     for(const key of ['bank_name','bank_account','bank_holder','bank_reference'])form.elements.namedItem(key).value=displayedPayment[key]||'';
     $('bank-amount').value=fmt(serverAmount(displayedPayment.bank_amount));$('cash-input').value=fmt(serverAmount(displayedPayment.cash));
-    form.elements.bank_reference.value=p.checkout?.log_id?'THANH TOÁN TIỀN VÀNG KH'+p.checkout.log_id:'';$('pay-bank').checked=serverAmount(displayedPayment.bank_amount)>0n;$('pay-cash').checked=!$('pay-bank').checked;
+    form.elements.bank_reference.value=p.checkout?.log_id?'THANH TOAN TIEN VANG '+String(p.checkout.log_id).padStart(6,'0'):'';$('pay-bank').checked=serverAmount(displayedPayment.bank_amount)>0n;$('pay-cash').checked=!$('pay-bank').checked;
     render();$('item-summary').value=p.content;update();lockForm(true);syncCustomerActions();post('lock',{locked:true,id:p.customer.id,photos:p.photos});refreshCancellation();error('');
   }
   async function lookupReceipt(raw){
+    showReminder(null);
     const version=++lookupVersion;$('receipt-status').textContent='Đang tìm biên nhận…';
     try{const p=await get(form.dataset.lookup+'?q='+encodeURIComponent(raw));if(version!==lookupVersion)return;
       if(dirty&&!loaded){pendingReceipt=p;$('receipt-open-dialog').showModal();}else openReceipt(p);
@@ -369,7 +388,7 @@
       }catch(e){if(version===operationVersion&&$('operation-dialog').open)$('operation-bank-status').textContent=e.message;}
     }
   }));
-  let nativeOp=0,nativeQuote=null,nativeKey='',nativeVersion=0,nativeQrUrl='',nativeTimer;
+  let nativeOp=0,nativeQuote=null,nativeKey='',nativeVersion=0,nativeQrUrl='',nativeTimer,identityRevision='';
   const nf=$('native-operation-form');
   function nativeDate(date){return date.getFullYear()+'-'+String(date.getMonth()+1).padStart(2,'0')+'-'+String(date.getDate()).padStart(2,'0');}
   function nextNativeDue(){const value=nf.elements.transaction_date.value;if(!value)return;const date=new Date(value+'T12:00:00');date.setDate(date.getDate()+Number($('native-term').value));nf.elements.due.value=nativeDate(date);}
@@ -378,7 +397,8 @@
   $('native-operation-dialog').addEventListener('close',()=>{clearTimeout(nativeTimer);nativeVersion++;});
   async function showNativeOperation(op,title){
     if(busy)return;nativeOp=op;nativeQuote=null;nativeKey=crypto.randomUUID();const v=++nativeVersion;nf.reset();clearNativeQr();setLostPhoto(null);$('lost-photo-panel').hidden=op!==7;
-    $('native-session-qr').hidden=true;$('native-confirm').disabled=true;$('native-operation-title').textContent=title;$('native-receipt').textContent=loaded.sku+' · '+loaded.customer.name;
+    identityRevision='';$('offline-identity').hidden=true;$('native-policy').hidden=true;
+    $('native-session-qr').hidden=true;$('native-confirm').disabled=true;$('native-operation-title').textContent=title;$('native-receipt').textContent=loaded.sku+' · '+loaded.customer.name;selectStored(nf.elements.employee_id,loaded.employee_id||'',loaded.employee_name||'');
     $('native-amount-label').hidden=![2,3].includes(op);$('native-due-label').hidden=![2,3,4].includes(op);
     $('native-renewal-fields').hidden=![2,3,4].includes(op);$('native-date-label').hidden=false;$('native-principal-change').hidden=![2,3].includes(op);$('native-amount-caption').textContent=op===2?'Cầm thêm':'Trả bớt';$('native-new-principal').value=money(serverAmount(loaded.value));
     nf.elements.transaction_date.disabled=![2,3,4].includes(op);nf.elements.next_monthly_rate.disabled=![2,3,4].includes(op);
@@ -398,7 +418,7 @@
     for(const key of ['bank_name','bank_account','bank_holder'])nf.elements.namedItem(key).value=loaded.payment[key]||'';
     $('native-policy').textContent=op===2?'Chốt lãi trên gốc cũ, bù trừ vào tiền cầm thêm. Kỳ tiếp tính trên gốc mới.':op===3?'Thu gốc trả bớt và toàn bộ lãi đến hôm nay; kỳ sau tính trên dư gốc còn lại.':op===7?'Thu lãi đến ngày báo mất; xác minh giấy tờ, cam kết và khóa phiếu chờ PassCode.':op===4?'Thu lãi đến hôm nay, bắt đầu kỳ lãi tiếp theo và cập nhật ngày hẹn.':'Thu hết dư gốc và lãi đến hôm nay. Kiểm tra giấy tờ, tài sản trước khi chốt.';
     $('native-error').textContent='';$('native-totals').textContent='Nhập thông tin rồi bấm Tính và đối chiếu.';$('native-bank').replaceChildren(new Option('Chọn tài khoản nhận',''));$('native-operation-dialog').showModal();
-    {try{const data=await get(form.dataset.banks);if(nativeOp!==op||!$('native-operation-dialog').open)return;data.rows.forEach(b=>$('native-bank').add(new Option([b.bank_name||b.bank_bin,b.bank_number,b.bank_user].filter(Boolean).join(' · '),b.id)));$('native-bank').value=data.default_id==null?'':String(data.default_id);}catch(e){$('native-error').textContent=e.message;}}
+    // This form settles in cash. Transfer details belong to the receipt screen.
     if(nativeOp===op&&$('native-operation-dialog').open)$('native-calculate').click();
   }
   function nativeData(includeQr=false){const fd=new FormData(nf);if(!includeQr||amount(nf.elements.bank_amount.value)===0n||!nf.elements.anh_qr.files.length)fd.delete('anh_qr');for(const key of ['amount','bank_amount','extra','discount'])fd.set(key,digits(fd.get(key)||'0')||'0');fd.set('csrf_token',form.elements.csrf_token.value);fd.set('operation',nativeOp);fd.set('request_key',nativeKey);fd.set('bank_amount','0');fd.delete('anh_qr');fd.delete('lost_photo');if(includeQr&&nativeOp===7&&lostPhoto)fd.set('lost_photo',lostPhoto,lostPhoto.name);return fd;}
@@ -408,7 +428,21 @@
   nf.elements.bank_amount.addEventListener('input',()=>{$('native-session-qr').hidden=amount(nf.elements.bank_amount.value)===0n;});
   $('native-calculate').addEventListener('click',async()=>{
     if(busy||!loaded)return;const v=++nativeVersion;nativeQuote=null;$('native-confirm').disabled=true;clearTimeout(nativeTimer);
+    if(!nf.elements.employee_id.value){$('native-error').textContent='Chọn nhân viên tiếp nhận.';return;}
+    if([2,3].includes(nativeOp)&&amount(nf.elements.amount.value)===0n){$('native-error').textContent='Nhập số tiền để tính phiên.';return;}
     try{const response=await fetch(loaded.preview_url,{method:'POST',body:nativeData(),headers:{Accept:'application/json'}});const q=await response.json();if(v!==nativeVersion)return;if(!response.ok||q.error)throw new Error(q.error||'Không tính được phiên.');
+      $('offline-identity').hidden=!q.verify_identity;
+      const check=q.identity_check,revision=check?.revision||'';
+      if(!q.verify_identity||revision!==identityRevision)nf.elements.offline_verified.checked=false;
+      identityRevision=revision;
+      let identityNote='';
+      if(check){
+        const changed=check.name.trim().toLocaleLowerCase('vi')!==check.original_name.trim().toLocaleLowerCase('vi');
+        const compare=changed?'Tên khác nhau. Trên phiếu ghi '+check.original_name+'. Trên KK ghi '+check.name+'. Chỉ xác nhận khi đã đối chiếu đúng người.':check.name+'.';
+        identityNote='CCCD/CMND '+check.number+' · '+compare+' Đồng bộ lúc '+check.synced_at+'.';
+      }
+      $('native-policy').hidden=!q.offline&&!(Number(q.days)===0);
+      $('native-policy').textContent=[identityNote||(q.offline?'Đang dùng dữ liệu dự phòng. Kiểm tra đúng phiếu và người giao dịch.':''),Number(q.days)===0?'Đã đóng lãi trước. Không thu lãi trùng.':''].filter(Boolean).join(' ');
       if(nativeOp===6&&q.liquidation_json){
         const values=JSON.parse(q.liquidation_json);
         $('liquidation-principal').textContent=money(serverAmount(values.principal));$('liquidation-interest').textContent=money(serverAmount(values.principal_interest));$('liquidation-actual').textContent=values.actual===null?'Chưa đủ dữ liệu':money(serverAmount(values.actual));
@@ -419,15 +453,17 @@
       if(bank>total)throw new Error('Chuyển khoản vượt tổng tiền phiên.');nativeQuote=q;$('native-bank-label').hidden=net<=0n;$('native-customer-bank').hidden=net>=0n;
       $('native-total-amount').textContent=money(total);$('native-total-label').textContent=net<0n?'TỔNG CHI':'TỔNG THU';$('native-days').value=q.days+' ngày';$('native-interest').value=money(BigInt(q.interest));$('native-cash').value=money(total-bank);
       $('native-new-principal').value=money(BigInt(q.principal_after));$('native-payment-total').textContent=(net<0n?'TỔNG CHI: ':'TỔNG THU: ')+money(total);$('native-payment-error').textContent='';$('native-payment-confirm').disabled=false;$('native-totals').textContent=[2,3].includes(nativeOp)?'':'Dư gốc sau: '+money(BigInt(q.principal_after));
-      $('native-error').textContent=nativeOp===7&&!lostPhoto?'Chụp hoặc chọn ảnh giấy cam kết để xác nhận.':'';$('native-confirm').disabled=nativeOp===7&&!lostPhoto;
-    }catch(e){$('native-error').textContent=e.message;$('native-payment-error').textContent=e.message;}
+      $('native-error').textContent=nativeOp===7&&!lostPhoto?'Chụp hoặc chọn ảnh giấy cam kết để xác nhận.':'';$('native-confirm').disabled=(nativeOp===7&&!lostPhoto)||(q.verify_identity&&!nf.elements.offline_verified.checked);
+    }catch(e){nf.elements.offline_verified.checked=false;identityRevision='';$('offline-identity').hidden=true;$('native-policy').hidden=true;$('native-error').textContent=e.message;$('native-payment-error').textContent=e.message;}
   });
   nf.addEventListener('submit',async e=>{
     e.preventDefault();if(busy||!nativeQuote||!loaded)return;
     if(nativeOp===7&&!lostPhoto){$('native-error').textContent='Vui lòng chụp hoặc chọn ảnh giấy cam kết.';return;}
+    if(nativeQuote.verify_identity&&!nf.elements.offline_verified.checked){$('native-error').textContent='Cần đối chiếu và xác nhận giấy tờ.';return;}
     const fd=nativeData(true),net=BigInt(nativeQuote.net);fd.set('confirmed_total',(net<0n?-net:net).toString());fd.set('fingerprint',nativeQuote.fingerprint);
+    if(nativeQuote.identity_check)fd.set('identity_ref',nativeQuote.identity_check.revision);
     busy=true;nf.inert=true;$('native-payment-dialog').inert=true;$('native-confirm').disabled=true;
-    try{const response=await fetch(loaded.commit_url,{method:'POST',body:fd,headers:{Accept:'application/json'}});const data=await response.json();if(!response.ok||data.error)throw new Error(data.error||'Chưa xác định kết quả. Giữ phiên để kiểm tra.');
+    try{const response=await fetch(loaded.commit_url,{method:'POST',body:fd,headers:{Accept:'application/json'}});const data=await response.json();if(!response.ok||data.error){if(data.requote){nf.elements.offline_verified.checked=false;identityRevision='';nativeChanged();return;}throw new Error(data.error||'Chưa xác định kết quả. Giữ phiên để kiểm tra.');}
       $('native-payment-dialog').close();$('native-operation-dialog').close();await lookupReceipt(data.sku);$('desk-save-status').textContent=data.message;
     }catch(err){$('native-error').textContent=err.message;$('native-payment-error').textContent=err.message;$('native-confirm').disabled=nativeOp===7&&!lostPhoto;}
     finally{busy=false;nf.inert=false;$('native-payment-dialog').inert=false;refreshCancellation();}
@@ -479,7 +515,7 @@
   async function readQr(kind,text='',file=null){
     if(kind==='bank'&&loaded&&!canEditPayment())return;if(kind==='bank'&&!$('desk-qr-dialog').open)showQr('bank');const version=++qrVersion,box=$('desk-qr-status');box.textContent='Đang đọc mã QR…';
     try{if(file&&file.size>15*1024*1024)throw new Error('Ảnh QR tối đa 15 MB.');
-      const fd=new FormData();fd.set('csrf_token',form.elements.csrf_token.value);fd.set('kind',kind);fd.set('text',text);if(file)fd.append('image',file);
+      const fd=new FormData();fd.set('csrf_token',form.elements.csrf_token.value);fd.set('kind',kind);fd.set('text',text);fd.set('customer_name',loaded?.customer?.name||selected?.name||$('customer-name').textContent||'');if(file)fd.append('image',file);
       const response=await fetch(form.dataset.qr,{method:'POST',body:fd,headers:{Accept:'application/json'}});const data=await response.json();if(version!==qrVersion)return;if(!response.ok||data.error)throw new Error(data.error||'Không đọc được QR.');
       if(kind==='receipt'){if($('desk-qr-dialog').open)$('desk-qr-dialog').close();lookupReceipt(data.text);return;}
       bankCode=data.bank_code||data.bank_name;const oldAccount=form.elements.bank_account.value;form.elements.bank_name.value=data.bank_name;form.elements.bank_account.value=data.bank_account;

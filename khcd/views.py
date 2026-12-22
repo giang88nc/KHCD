@@ -42,16 +42,36 @@ def logout():
 
 @bp.get('/health')
 def health():
-    service='ok'
-    if master.enabled() and not current_app.testing:
-        from urllib.request import urlopen
-        import json
+    from . import continuity
+    import pymysql
+    kk=continuity.probe()
+    sources={}
+    for key,table in [('mysql','cd_loans' if live.enabled() else 'pawn'),('auth_source',auth.source_table())]:
         try:
-            with urlopen('http://127.0.0.1:18202/health',timeout=2) as reply:
-                info=json.load(reply)
-            if info.get('app')!='KHBL Customer Bridge' or info.get('target')!='kk':service='unavailable'
-        except Exception:service='unavailable'
-    return {'status':'ok','app':'KHCD','https':request.is_secure,'customer_service':service,'loan_store':'cd_loans' if live.enabled() else 'pawn'}
+            db.one('SELECT 1 FROM '+table+' LIMIT 1')
+            sources[key]='ok'
+        except pymysql.MySQLError:
+            sources[key]='unavailable'
+    state='unavailable' if 'unavailable' in sources.values() else 'ok' if all(kk.values()) else 'degraded'
+    return dict(app='KHCD',https=request.is_secure,status=state,kk=kk,**sources,
+                customer_service='ok' if kk['bridge'] else 'unavailable',loan_store='cd_loans' if live.enabled() else 'pawn')
+
+
+@bp.get('/camdo/doi-soat-kk')
+def review_kk():
+    from . import continuity
+    if not continuity.live_mode() or not continuity.may_read():abort(403)
+    return render_template('kk_reviews.html',title='Đối soát KK',rows=continuity.reviews(),ops=live.OPS)
+
+
+@bp.get('/camdo/ket-noi')
+def connection():
+    from . import continuity
+    kk=continuity.probe()
+    continuity.schedule_sync(kk)
+    saved=continuity.roster() if continuity.live_mode() else None
+    return dict(kk=kk,reviews=continuity.review_count(),roster_at=str(saved['synced_at']) if saved else None,
+                hours=int(current_app.config['KK_OFFLINE_HOURS']))
 
 def paging():
     try: return max(1,min(100000,int(request.args.get('page','1'))))
@@ -130,7 +150,7 @@ def entry_customers(q='', selection=''):
 
 @bp.route('/camdo/lap-phieu/khach-hang',methods=['GET','POST'])
 def entry_customer():
-    from .customer_lookup import lookup_key
+    from .customer_lookup import lookup_key, suggestion_rows
     try:q=lookup_key(request.args.get('q',''))
     except BusinessError as exc:return {'error':str(exc)},400
     if master.enabled():
@@ -139,15 +159,14 @@ def entry_customer():
                 cid=request.args['id'];result=master.get(cid)
                 if not result['customer']:return {'error':'Không tìm thấy khách KK.'},404
                 return {'customer':result['customer'],
-                    'photos':{name:url_for('customer_popup.api',path=f'banle/khach-hang/{cid}/anh/{kind}/')
-                              for name,kind in [('anh_truoc','mat-truoc'),('anh_sau','mat-sau')]}}
+                    'photos':master.photo_links(result['customer'],cid)}
             if request.method=='POST':
                 db.require_write()
                 result=master.call('save',form=dict(request.form),token=request.form.get('save_token',''),version=request.form.get('version',''))
                 if result.get('complete') is not True:
                     return {'error':'\n'.join(result.get('errors',[])),'cust_id':result.get('cust_id'),'uncertain':result.get('uncertain',False),'partial':result.get('partial',False)},409
                 return {'customer':master.get(result['cust_id'])['customer'],'token':secrets.token_urlsafe(24)},201
-            return {'customers':entry_customers(q)}
+            return {'customers':suggestion_rows(entry_customers(q),q)}
         except BusinessError as error:return {'error':str(error)},503
     if request.method=='POST':
         try:
@@ -155,7 +174,7 @@ def entry_customer():
         except BusinessError as error:
             return {'error':str(error)},400
         return {'customer':entry_customers(selection=str(cid))[0]},201
-    return {'customers':entry_customers(q)}
+    return {'customers':suggestion_rows(entry_customers(q),q)}
 
 
 @bp.route('/camdo/lap-phieu',methods=['GET','POST'])
@@ -190,8 +209,10 @@ def pawn_new():
         recent=[]
     employees=[]
     if master.enabled():
-        try:employees=master.employees()
-        except master.Unavailable as exc:error=error or str(exc)
+        try:employees=master.desk_employees()
+        except BusinessError as exc:
+            if request.method=='GET' and live.enabled():flash(str(exc),'warning')
+            else:error=error or str(exc)
     actions=db.all('SELECT id,name,sort FROM pawn_status ORDER BY sort,id')
     safes=[]
     return render_template('pawn_form.html',title='Cầm đồ · Lập phiếu',customers=customers,golds=svc.gold_options(),customer_q=q,selected=selection,
@@ -262,6 +283,23 @@ def desk_banks():
     try:return master.call('pawn_banks')
     except BusinessError as exc:return {'error':str(exc)},503
 
+@bp.get('/camdo/mobile-camera/photos/')
+def mobile_camera_photos():
+    """Ảnh camera tạm do KHBL lưu trong khj_bl.mobile_camera_photos."""
+    try:return master.call('camera_photos')
+    except BusinessError as exc:return {'error':str(exc)},503
+
+@bp.get('/camdo/mobile-camera/photos/<uuid:photo_id>/')
+def mobile_camera_photo(photo_id):
+    import base64
+    try:
+        if request.args.get('qr')=='1':
+            result=master.call('camera_photos',photo_id=str(photo_id),qr_text=True)
+            return {'qr_text':result.get('qr_text','')},200,{'Cache-Control':'private, no-store'}
+        result=master.call('camera_photos',photo_id=str(photo_id),thumbnail=request.args.get('thumb')=='1')
+        return Response(base64.b64decode(result['jpeg'],validate=True),content_type='image/jpeg',headers={'Cache-Control':'private, no-store'})
+    except BusinessError as exc:return {'error':str(exc)},503
+
 
 @bp.get('/camdo/phieu-cam-do/<int:pid>/anh/<kind>')
 def pawn_photo(pid,kind):
@@ -327,10 +365,23 @@ def pawn_action(pid,action):
 def customers():
     if master.enabled():
         q=request.args.get('q','').strip()[:100];page=paging();error=None
-        try:result=master.listing(q,page)
-        except master.Unavailable as exc:result={'rows':[],'total':None,'can_edit':False};error=str(exc)
+        activity=request.args.get('activity','recent');activity=activity if activity in ('recent','all') else 'recent'
+        try:
+            if activity=='recent':
+                result=master.recent_page(page) if not q else master.listing(q,page)
+                if q:
+                    rank={cid:index for index,cid in enumerate(master.recent_customer_ids())}
+                    result['rows'].sort(key=lambda row:(rank.get(str(row['id']),len(rank)),str(row.get('name') or '').casefold()))
+            else:result=master.listing(q,page)
+        except master.Unavailable as exc:
+            from . import continuity
+            result=continuity.directory(q,page)
+            error='Đang xem khách có phiếu đang cầm từ hồ sơ dự phòng. Tạm dừng thêm và sửa khách.' if result.get('offline') else str(exc)
+        except master.Denied as exc:
+            result=dict(rows=[],total=None,can_edit=False)
+            error=str(exc)
         return render_template('customers_kk.html',title='Khách hàng KK',q=q,page=page,
-            pages=max(1,((result['total'] or 0)+19)//20),error=error,**result)
+            pages=max(1,((result['total'] or 0)+19)//20),error=error,activity=activity,**result)
     q=request.args.get('q','').strip()[:100];page=paging();archived=request.args.get('archived')=='1'
     source='pmv' if request.args.get('tab')=='pmv' else 'cd'
     source_error=None

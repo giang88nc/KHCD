@@ -46,3 +46,36 @@ th,td{padding:4px 6px}
 /* Quầy cầm đồ: bấm CẦM MỚI → ô Mã biên nhận nhấp nháy viền + focus (18/09/2026) */
 @keyframes khcd-flash{0%{box-shadow:0 0 0 0 #a64f5b80;border-color:#a64f5b}60%{box-shadow:0 0 0 8px #a64f5b00;border-color:#a64f5b}100%{box-shadow:0 0 0 2px #a64f5b30;border-color:#a64f5b}}
 .receipt-command-code.is-flash{animation:khcd-flash .9s ease-out 2}
+/* Thương hiệu góc trái (23/09/2026): chữ "CẦM ĐỒ" là ảnh cam_do.png, dòng dưới "TIỆM VÀNG KIM HẠNH 2" */
+.khcd-brand span{display:flex;flex-direction:column;align-items:flex-start;gap:2px}
+.khcd-brand .khcd-brand-word{display:block;height:42px;width:auto;object-fit:contain;filter:drop-shadow(0 1px 3px #26100c66)}
+.khcd-brand i{margin-top:0;font-size:9px;letter-spacing:1.4px;white-space:nowrap}
+@media(max-width:650px){.khcd-brand .khcd-brand-word{height:24px}.khcd-brand i{font-size:7px;letter-spacing:1px}}
+
+/* Giữ chiều rộng khung theo màn hình. Các bảng rộng cuộn trong khung riêng. */
+.khcd-shell{grid-template-columns:minmax(0,1fr)}
+.khcd-top,.khcd-nav,.khcd-footer,.khcd-main,.khcd-page{min-width:0}
+.khcd-page{width:100%}
+.kk-notice:not([hidden]),#offline-identity:not([hidden]),#native-policy:not([hidden]){display:block;padding:7px 12px;border:1px solid #edc37e;border-radius:9px;background:#fff5d9;color:#763800;font-size:13px;font-weight:600;line-height:1.5;margin:4px 0}
+#offline-identity[hidden],#native-policy[hidden],.kk-notice[hidden]{display:none!important}
+#offline-identity input{width:17px;height:17px;accent-color:#9b272f;vertical-align:middle}
+.kk-notice a,.kk-issue{color:#94232e;font-weight:700}
+.kk-notice a{text-decoration:underline;text-underline-offset:2px}
+.footer-product a{color:inherit}
+@media screen and (max-width:1270px){
+ .khcd-nav{overflow-x:auto;justify-content:flex-start;scrollbar-width:thin}
+ .khcd-nav-item{min-width:78px;padding-inline:4px;flex:1}
+}
+@media screen and (max-width:900px){
+ .khcd-nav{flex:1 0 100%;display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:2px;width:100%}
+ .khcd-nav-item{flex-direction:column;min-width:0;gap:2px;padding:4px 0}
+ .khcd-nav-item span{font-size:9px;white-space:normal;line-height:1.15;text-align:center}
+}
+@media screen and (max-width:580px){
+ .khcd-nav{grid-template-columns:repeat(4,minmax(0,1fr))}
+ .khcd-nav-item{min-height:43px}
+ .khcd-nav-item img{height:24px;width:24px}
+ .khcd-account{margin-left:auto}
+ .khcd-brand,.khcd-account{flex-shrink:1}
+}
+@media print{.kk-notice{display:none!important}}
